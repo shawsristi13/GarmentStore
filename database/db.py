@@ -1,82 +1,137 @@
-
 import os
 
 import streamlit as st
 from dotenv import load_dotenv
+
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-# Load local .env settings (for local development)
+
+# --------------------------------------------------
+# LOAD ENVIRONMENT VARIABLES
+# --------------------------------------------------
+
 load_dotenv()
 
 
+# --------------------------------------------------
+# DATABASE CONFIGURATION
+# --------------------------------------------------
+
 def get_setting(name):
-    """Read a setting from Streamlit Cloud secrets or local environment."""
+    """
+    Get database settings from Streamlit Secrets first.
+    If unavailable, use the local .env file.
+    """
+
     try:
         value = st.secrets.get(name)
-        if value:
-            return str(value)
+
+        if value is not None and str(value).strip():
+            return value
+
     except Exception:
-        # Streamlit secrets may not exist during local development.
         pass
 
     return os.getenv(name)
 
 
-# Required database configuration
-required_settings = [
-    "DB_HOST",
-    "DB_PORT",
-    "DB_NAME",
-    "DB_USER",
-    "DB_PASSWORD",
-]
+# --------------------------------------------------
+# READ DATABASE CREDENTIALS
+# --------------------------------------------------
 
-settings = {name: get_setting(name) for name in required_settings}
+DB_HOST = get_setting("DB_HOST")
+DB_PORT = get_setting("DB_PORT") or 5432
+DB_NAME = get_setting("DB_NAME")
+DB_USER = get_setting("DB_USER")
+DB_PASSWORD = get_setting("DB_PASSWORD")
+
+
+# --------------------------------------------------
+# VALIDATE CONFIGURATION
+# --------------------------------------------------
+
+required_settings = {
+    "DB_HOST": DB_HOST,
+    "DB_NAME": DB_NAME,
+    "DB_USER": DB_USER,
+    "DB_PASSWORD": DB_PASSWORD,
+}
 
 missing_settings = [
-    name for name, value in settings.items() if not value
+    name
+    for name, value in required_settings.items()
+    if value is None or not str(value).strip()
 ]
 
 if missing_settings:
-    raise RuntimeError(
-        f"Missing database settings: {', '.join(missing_settings)}"
+    raise ValueError(
+        "Missing database configuration: "
+        + ", ".join(missing_settings)
     )
 
-# Build the PostgreSQL connection URL
+
+# --------------------------------------------------
+# CREATE DATABASE URL
+# --------------------------------------------------
+
 database_url = URL.create(
     drivername="postgresql+psycopg2",
-    username=settings["DB_USER"],
-    password=settings["DB_PASSWORD"],
-    host=settings["DB_HOST"],
-    port=int(settings["DB_PORT"]),
-    database=settings["DB_NAME"],
+    username=DB_USER,
+    password=DB_PASSWORD,
+    host=DB_HOST,
+    port=int(DB_PORT),
+    database=DB_NAME,
 )
 
-# Create the SQLAlchemy engine
+
+# --------------------------------------------------
+# SSL CONFIGURATION
+# --------------------------------------------------
+
+host = str(DB_HOST).strip().lower()
+
+if host in ("localhost", "127.0.0.1", "::1"):
+    # Local PostgreSQL does not require SSL.
+    connect_args = {
+        "sslmode": "disable"
+    }
+else:
+    # Neon and other remote PostgreSQL connections
+    # must use SSL.
+    connect_args = {
+        "sslmode": "require"
+    }
+
+
+# --------------------------------------------------
+# CREATE SQLALCHEMY ENGINE
+# --------------------------------------------------
+
 engine = create_engine(
     database_url,
     pool_pre_ping=True,
     pool_size=5,
     max_overflow=10,
+    connect_args=connect_args,
 )
 
-SessionLocal = sessionmaker(
-    bind=engine,
-    autoflush=False,
-    expire_on_commit=False,
-)
 
+# --------------------------------------------------
+# DATABASE BASE MODEL
+# --------------------------------------------------
 
 class Base(DeclarativeBase):
     pass
 
 
-def get_db_session():
-    session = SessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
+# --------------------------------------------------
+# DATABASE SESSION
+# --------------------------------------------------
 
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine,
+)

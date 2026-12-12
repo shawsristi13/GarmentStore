@@ -1,23 +1,27 @@
-from database.db import engine
 from sqlalchemy import text
-
-query = text("""
-    SELECT
-        p.id,
-        p.name,
-        p.is_active AS product_active,
-        pv.sku,
-        pv.is_active AS variant_active
-    FROM public.products p
-    JOIN public.product_variants pv
-        ON pv.product_id = p.id
-    ORDER BY p.id
-""")
+from database.db import engine
 
 with engine.connect() as connection:
-    rows = connection.execute(query).mappings().all()
 
-    for row in rows:
-        print(dict(row))
+    identity = connection.execute(text("""
+        SELECT
+            current_database() AS database_name,
+            current_user AS database_user,
+            current_schema() AS schema_name,
+            inet_server_addr() AS server_address,
+            inet_server_port() AS server_port
+    """)).mappings().first()
 
-    print(f"\nTotal active products/variants: {sum(1 for r in rows if r['product_active'] and r['variant_active'])}")
+    print("\nDATABASE IDENTITY:")
+    print(dict(identity))
+
+    counts = connection.execute(text("""
+        SELECT
+            (SELECT COUNT(*) FROM public.products) AS products,
+            (SELECT COUNT(*) FROM public.product_variants) AS variants,
+            (SELECT COALESCE(SUM(stock_quantity), 0)
+             FROM public.product_variants) AS stock
+    """)).mappings().first()
+
+    print("\nDATABASE RECORDS:")
+    print(dict(counts))
