@@ -5,8 +5,6 @@ from sqlalchemy import text
 from database.db import Base, engine
 from database import models
 
-Base.metadata.create_all(bind=engine)
-
 st.set_page_config(
     page_title="Garment Store Management",
     page_icon="👗",
@@ -14,24 +12,22 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+# Create database tables if they do not exist.
+Base.metadata.create_all(bind=engine)
+
 
 def fetch_data(query, params=None):
-    """Execute a read-only query and return its results as a DataFrame."""
+    """Execute a read-only query and return results as a DataFrame."""
     with engine.connect() as connection:
-        result = connection.execute(
-            text(query),
-            params or {},
-        )
+        result = connection.execute(text(query), params or {})
         return pd.DataFrame(result.mappings().all())
 
 
 def format_currency(value):
-    """Format an amount in Indian rupees."""
     return f"₹{float(value or 0):,.2f}"
 
 
 def format_integer(value):
-    """Format a count as an integer."""
     return f"{int(value or 0):,}"
 
 
@@ -46,18 +42,50 @@ st.divider()
 
 st.header("Dashboard")
 
-# Refresh dashboard data when the user requests it.
 if st.button("🔄 Refresh Dashboard"):
     st.rerun()
 
 
 try:
     # --------------------------------------------------
-    # 1. Dashboard summary
+    # DATABASE DIAGNOSTICS
     # --------------------------------------------------
 
-    summary = fetch_data(
-        """
+    with st.expander("Database Diagnostics"):
+        diagnostics = fetch_data("""
+            SELECT
+                current_database() AS database_name,
+                current_schema() AS schema_name
+        """)
+
+        inventory_check = fetch_data("""
+            SELECT
+                (SELECT COUNT(*) FROM products
+                 WHERE is_active = TRUE) AS total_products,
+
+                (SELECT COUNT(*) FROM product_variants
+                 WHERE is_active = TRUE) AS total_variants,
+
+                (SELECT COALESCE(SUM(stock_quantity), 0)
+                 FROM product_variants
+                 WHERE is_active = TRUE) AS total_stock,
+
+                (SELECT COUNT(*) FROM product_variants
+                 WHERE is_active = TRUE
+                 AND stock_quantity > 0) AS variants_with_stock
+        """)
+
+        st.write("Database connection:")
+        st.dataframe(diagnostics, hide_index=True)
+
+        st.write("Inventory database check:")
+        st.dataframe(inventory_check, hide_index=True)
+
+    # --------------------------------------------------
+    # DASHBOARD SUMMARY
+    # --------------------------------------------------
+
+    summary = fetch_data("""
         SELECT
             (
                 SELECT COUNT(*)
@@ -91,12 +119,7 @@ try:
                 WHERE sale_date >= CURRENT_DATE
                   AND sale_date < CURRENT_DATE + INTERVAL '1 day'
             ) AS today_transactions
-        """
-    )
-
-    if summary.empty:
-        st.warning("Dashboard summary data is unavailable.")
-        st.stop()
+    """)
 
     metrics = summary.iloc[0]
 
@@ -139,13 +162,12 @@ try:
     st.divider()
 
     # --------------------------------------------------
-    # 2. Low-stock alerts
+    # LOW-STOCK ALERTS
     # --------------------------------------------------
 
     st.subheader("⚠️ Low-Stock Alerts")
 
-    low_stock = fetch_data(
-        """
+    low_stock = fetch_data("""
         SELECT
             p.name AS product,
             p.category,
@@ -161,15 +183,14 @@ try:
           AND pv.stock_quantity <= pv.low_stock_threshold
         ORDER BY pv.stock_quantity ASC, p.name ASC
         LIMIT 20
-        """
-    )
+    """)
 
     if low_stock.empty:
         st.success("No low-stock items. Your stock levels look good!")
     else:
         st.dataframe(
             low_stock,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -181,13 +202,12 @@ try:
     st.divider()
 
     # --------------------------------------------------
-    # 3. Recent sales
+    # RECENT SALES
     # --------------------------------------------------
 
     st.subheader("🛍️ Recent Sales")
 
-    recent_sales = fetch_data(
-        """
+    recent_sales = fetch_data("""
         SELECT
             invoice_number AS invoice,
             sale_date AS date,
@@ -197,8 +217,7 @@ try:
         FROM sales
         ORDER BY sale_date DESC, id DESC
         LIMIT 10
-        """
-    )
+    """)
 
     if recent_sales.empty:
         st.info("No sales have been recorded yet.")
@@ -209,20 +228,19 @@ try:
 
         st.dataframe(
             recent_sales,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
     st.divider()
 
     # --------------------------------------------------
-    # 4. Recent inventory activity
+    # RECENT INVENTORY ACTIVITY
     # --------------------------------------------------
 
     st.subheader("📦 Recent Inventory Activity")
 
-    inventory_activity = fetch_data(
-        """
+    inventory_activity = fetch_data("""
         SELECT
             p.name AS product,
             pv.sku,
@@ -239,22 +257,21 @@ try:
         JOIN products p ON p.id = pv.product_id
         ORDER BY im.created_at DESC, im.id DESC
         LIMIT 10
-        """
-    )
+    """)
 
     if inventory_activity.empty:
         st.info("No inventory movements have been recorded yet.")
     else:
         st.dataframe(
             inventory_activity,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
     st.divider()
 
     # --------------------------------------------------
-    # 5. Quick navigation
+    # QUICK NAVIGATION
     # --------------------------------------------------
 
     st.subheader("🚀 Quick Start")
@@ -266,46 +283,34 @@ try:
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.markdown(
-            """
-            **Products & Inventory**
+        st.markdown("""
+        **Products & Inventory**
 
-            - Add products and variants
-            - Check stock availability
-            - Review inventory history
-            """
-        )
+        - Add products and variants
+        - Check stock availability
+        - Review inventory history
+        """)
 
     with col2:
-        st.markdown(
-            """
-            **Purchases & Sales**
+        st.markdown("""
+        **Purchases & Sales**
 
-            - Record supplier purchases
-            - Create sales transactions
-            - Manage returns and exchanges
-            """
-        )
+        - Record supplier purchases
+        - Create sales transactions
+        - Manage returns and exchanges
+        """)
 
     with col3:
-        st.markdown(
-            """
-            **Business Management**
+        st.markdown("""
+        **Business Management**
 
-            - Maintain supplier records
-            - Track operating expenses
-            - Review reports and analytics
-            """
-        )
+        - Maintain supplier records
+        - Track operating expenses
+        - Review reports and analytics
+        """)
 
 except Exception as error:
-    st.error(
-        "The dashboard could not load data from the database."
-    )
-
-    st.info(
-        "Please check your database connection and table permissions."
-    )
+    st.error("The dashboard could not load data from the database.")
 
     with st.expander("Technical error details"):
         st.code(str(error))
