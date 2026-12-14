@@ -1,16 +1,21 @@
 from datetime import datetime
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -18,11 +23,45 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.db import Base
 
 
-class Product(Base):
+# ============================================================
+# TENANT OWNERSHIP MIXIN
+# ============================================================
+
+class TenantScoped:
+    """
+    Adds business ownership to every tenant-scoped table.
+
+    Every business record must belong to a business.
+    """
+
+    business_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "businesses.id",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+        index=True,
+    )
+
+
+# ============================================================
+# PRODUCT
+# ============================================================
+
+class Product(TenantScoped, Base):
     __tablename__ = "products"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_products_business_id_id",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
-        Integer,
+        BigInteger,
         primary_key=True,
     )
 
@@ -48,16 +87,37 @@ class Product(Base):
         nullable=True,
     )
 
+    product_code: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    purchase_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2),
+        nullable=True,
+    )
+
+    selling_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2),
+        nullable=True,
+    )
+
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=True,
+        server_default="true",
     )
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        DateTime(timezone=False),
         nullable=False,
         server_default=func.now(),
+    )
+
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=False),
+        nullable=True,
     )
 
     variants: Mapped[list["ProductVariant"]] = relationship(
@@ -65,48 +125,76 @@ class Product(Base):
     )
 
 
-class ProductVariant(Base):
+# ============================================================
+# PRODUCT VARIANT
+# ============================================================
+
+class ProductVariant(TenantScoped, Base):
     __tablename__ = "product_variants"
 
     __table_args__ = (
         UniqueConstraint(
-            "product_id",
-            "size",
-            "color",
-            name="uq_variant_product_size_color",
+            "business_id",
+            "id",
+            name="uq_product_variants_business_id_id",
         ),
+
+        UniqueConstraint(
+            "business_id",
+            "product_id",
+            "color",
+            "size",
+            name="uq_variant_business_product_color_size",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "product_id"],
+            ["products.business_id", "products.id"],
+            ondelete="RESTRICT",
+            name="fk_variant_business_product",
+        ),
+
         CheckConstraint(
             "purchase_price >= 0",
             name="ck_variant_purchase_price_nonnegative",
         ),
+
         CheckConstraint(
             "selling_price >= 0",
             name="ck_variant_selling_price_nonnegative",
         ),
+
         CheckConstraint(
             "stock_quantity >= 0",
             name="ck_variant_stock_nonnegative",
         ),
+
         CheckConstraint(
             "low_stock_threshold >= 0",
             name="ck_variant_threshold_nonnegative",
         ),
+
+        Index(
+            "uq_product_variants_business_sku",
+            "business_id",
+            "sku",
+            unique=True,
+        ),
     )
 
     id: Mapped[int] = mapped_column(
-        Integer,
+        BigInteger,
         primary_key=True,
     )
 
     product_id: Mapped[int] = mapped_column(
-        ForeignKey("products.id", ondelete="RESTRICT"),
+        BigInteger,
         nullable=False,
         index=True,
     )
 
     sku: Mapped[str] = mapped_column(
         String(60),
-        unique=True,
         nullable=False,
     )
 
@@ -133,13 +221,13 @@ class ProductVariant(Base):
     )
 
     quantity: Mapped[int] = mapped_column(
-         Integer,
+        Integer,
         nullable=False,
         default=0,
     )
 
     stock_quantity: Mapped[int] = mapped_column(
-         Integer,
+        Integer,
         nullable=False,
         default=0,
     )
@@ -148,18 +236,25 @@ class ProductVariant(Base):
         Integer,
         nullable=False,
         default=5,
+        server_default="5",
     )
 
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=True,
+        server_default="true",
     )
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        DateTime(timezone=False),
         nullable=False,
         server_default=func.now(),
+    )
+
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=False),
+        nullable=True,
     )
 
     product: Mapped["Product"] = relationship(
@@ -167,8 +262,21 @@ class ProductVariant(Base):
     )
 
 
-class InventoryMovement(Base):
+# ============================================================
+# INVENTORY MOVEMENT
+# ============================================================
+
+class InventoryMovement(TenantScoped, Base):
     __tablename__ = "inventory_movements"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["business_id", "variant_id"],
+            ["product_variants.business_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_inventory_movement_business_variant",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -176,7 +284,7 @@ class InventoryMovement(Base):
     )
 
     variant_id: Mapped[int] = mapped_column(
-        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        Integer,
         nullable=False,
         index=True,
     )
@@ -213,8 +321,21 @@ class InventoryMovement(Base):
         index=True,
     )
 
-class Supplier(Base):
+
+# ============================================================
+# SUPPLIER
+# ============================================================
+
+class Supplier(TenantScoped, Base):
     __tablename__ = "suppliers"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_suppliers_business_id_id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -267,13 +388,36 @@ class Supplier(Base):
     )
 
 
-class Purchase(Base):
+# ============================================================
+# PURCHASE
+# ============================================================
+
+class Purchase(TenantScoped, Base):
     __tablename__ = "purchases"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_purchases_business_id_id",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "supplier_id"],
+            ["suppliers.business_id", "suppliers.id"],
+            ondelete="RESTRICT",
+            name="fk_purchase_business_supplier",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        index=True,
+    )
 
     supplier_id: Mapped[int] = mapped_column(
-        ForeignKey("suppliers.id", ondelete="RESTRICT"),
+        Integer,
         nullable=False,
         index=True,
     )
@@ -297,7 +441,10 @@ class Purchase(Base):
         server_default="0",
     )
 
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -312,24 +459,51 @@ class Purchase(Base):
     )
 
 
-class PurchaseItem(Base):
+# ============================================================
+# PURCHASE ITEM
+# ============================================================
+
+class PurchaseItem(TenantScoped, Base):
     __tablename__ = "purchase_items"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["business_id", "purchase_id"],
+            ["purchases.business_id", "purchases.id"],
+            ondelete="CASCADE",
+            name="fk_purchase_item_business_purchase",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "variant_id"],
+            ["product_variants.business_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_purchase_item_business_variant",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        index=True,
+    )
 
     purchase_id: Mapped[int] = mapped_column(
-        ForeignKey("purchases.id", ondelete="CASCADE"),
+        Integer,
         nullable=False,
         index=True,
     )
 
     variant_id: Mapped[int] = mapped_column(
-        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        Integer,
         nullable=False,
         index=True,
     )
 
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
 
     purchase_price: Mapped[Decimal] = mapped_column(
         Numeric(10, 2),
@@ -351,8 +525,26 @@ class PurchaseItem(Base):
     )
 
 
-class Sale(Base):
+# ============================================================
+# SALE
+# ============================================================
+
+class Sale(TenantScoped, Base):
     __tablename__ = "sales"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_sales_business_id_id",
+        ),
+
+        UniqueConstraint(
+            "business_id",
+            "invoice_number",
+            name="uq_sales_business_invoice",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -363,7 +555,6 @@ class Sale(Base):
     invoice_number: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
-        unique=True,
     )
 
     sale_date: Mapped[datetime] = mapped_column(
@@ -429,8 +620,34 @@ class Sale(Base):
     )
 
 
-class SaleItem(Base):
+# ============================================================
+# SALE ITEM
+# ============================================================
+
+class SaleItem(TenantScoped, Base):
     __tablename__ = "sale_items"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_sale_items_business_id_id",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "sale_id"],
+            ["sales.business_id", "sales.id"],
+            ondelete="CASCADE",
+            name="fk_sale_item_business_sale",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "variant_id"],
+            ["product_variants.business_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_sale_item_business_variant",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -439,13 +656,13 @@ class SaleItem(Base):
     )
 
     sale_id: Mapped[int] = mapped_column(
-        ForeignKey("sales.id", ondelete="CASCADE"),
+        Integer,
         nullable=False,
         index=True,
     )
 
     variant_id: Mapped[int] = mapped_column(
-        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        Integer,
         nullable=False,
         index=True,
     )
@@ -475,112 +692,299 @@ class SaleItem(Base):
     )
 
 
+# ============================================================
+# SALES RETURN
+# ============================================================
 
-class SalesReturn(Base):
+class SalesReturn(TenantScoped, Base):
     __tablename__ = "sales_returns"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_sales_returns_business_id_id",
+        ),
+
+        UniqueConstraint(
+            "business_id",
+            "return_number",
+            name="uq_sales_returns_business_number",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "sale_id"],
+            ["sales.business_id", "sales.id"],
+            ondelete="RESTRICT",
+            name="fk_sales_return_business_sale",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
     return_number: Mapped[str] = mapped_column(
-        String(30), unique=True, nullable=False
+        String(30),
+        nullable=False,
     )
+
     sale_id: Mapped[int] = mapped_column(
-        ForeignKey("sales.id", ondelete="RESTRICT"), nullable=False
+        Integer,
+        nullable=False,
     )
+
     return_date: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
-    customer_name: Mapped[str | None] = mapped_column(String(150))
+
+    customer_name: Mapped[str | None] = mapped_column(
+        String(150),
+    )
+
     refund_amount: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
     )
-    reason: Mapped[str | None] = mapped_column(String(255))
-    notes: Mapped[str | None] = mapped_column(Text)
+
+    reason: Mapped[str | None] = mapped_column(
+        String(255),
+    )
+
+    notes: Mapped[str | None] = mapped_column(
+        Text,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
 
     items: Mapped[list["SalesReturnItem"]] = relationship(
-        back_populates="sales_return"
+        back_populates="sales_return",
     )
 
 
-class SalesReturnItem(Base):
+# ============================================================
+# SALES RETURN ITEM
+# ============================================================
+
+class SalesReturnItem(TenantScoped, Base):
     __tablename__ = "sales_return_items"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["business_id", "return_id"],
+            ["sales_returns.business_id", "sales_returns.id"],
+            ondelete="CASCADE",
+            name="fk_sales_return_item_business_return",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "sale_item_id"],
+            ["sale_items.business_id", "sale_items.id"],
+            ondelete="RESTRICT",
+            name="fk_sales_return_item_business_sale_item",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
     return_id: Mapped[int] = mapped_column(
-        ForeignKey("sales_returns.id", ondelete="CASCADE"), nullable=False
+        Integer,
+        nullable=False,
     )
+
     sale_item_id: Mapped[int] = mapped_column(
-        ForeignKey("sale_items.id", ondelete="RESTRICT"), nullable=False
+        Integer,
+        nullable=False,
     )
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    quantity: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
     refund_amount: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
     )
+
     restock: Mapped[bool] = mapped_column(
-        Boolean, default=True, nullable=False
+        Boolean,
+        default=True,
+        nullable=False,
     )
 
-    sales_return: Mapped["SalesReturn"] = relationship(back_populates="items")
+    sales_return: Mapped["SalesReturn"] = relationship(
+        back_populates="items",
+    )
 
 
-class Exchange(Base):
+# ============================================================
+# EXCHANGE
+# ============================================================
+
+class Exchange(TenantScoped, Base):
     __tablename__ = "exchanges"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id",
+            "id",
+            name="uq_exchanges_business_id_id",
+        ),
+
+        UniqueConstraint(
+            "business_id",
+            "exchange_number",
+            name="uq_exchanges_business_number",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "sale_id"],
+            ["sales.business_id", "sales.id"],
+            ondelete="RESTRICT",
+            name="fk_exchange_business_sale",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
     exchange_number: Mapped[str] = mapped_column(
-        String(30), unique=True, nullable=False
+        String(30),
+        nullable=False,
     )
+
     sale_id: Mapped[int] = mapped_column(
-        ForeignKey("sales.id", ondelete="RESTRICT"), nullable=False
+        Integer,
+        nullable=False,
     )
+
     exchange_date: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
-    customer_name: Mapped[str | None] = mapped_column(String(150))
+
+    customer_name: Mapped[str | None] = mapped_column(
+        String(150),
+    )
+
     additional_payment: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
     )
+
     refund_amount: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
     )
+
     payment_method: Mapped[str] = mapped_column(
         String(30),
         default="Cash",
         nullable=False,
     )
-    reason: Mapped[str | None] = mapped_column(String(255))
-    notes: Mapped[str | None] = mapped_column(Text)
+
+    reason: Mapped[str | None] = mapped_column(
+        String(255),
+    )
+
+    notes: Mapped[str | None] = mapped_column(
+        Text,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
 
     items: Mapped[list["ExchangeItem"]] = relationship(
-        back_populates="exchange"
+        back_populates="exchange",
     )
 
 
-class ExchangeItem(Base):
+# ============================================================
+# EXCHANGE ITEM
+# ============================================================
+
+class ExchangeItem(TenantScoped, Base):
     __tablename__ = "exchange_items"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["business_id", "exchange_id"],
+            ["exchanges.business_id", "exchanges.id"],
+            ondelete="CASCADE",
+            name="fk_exchange_item_business_exchange",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "original_sale_item_id"],
+            ["sale_items.business_id", "sale_items.id"],
+            ondelete="RESTRICT",
+            name="fk_exchange_item_business_sale_item",
+        ),
+
+        ForeignKeyConstraint(
+            ["business_id", "replacement_variant_id"],
+            ["product_variants.business_id", "product_variants.id"],
+            ondelete="RESTRICT",
+            name="fk_exchange_item_business_variant",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
     exchange_id: Mapped[int] = mapped_column(
-        ForeignKey("exchanges.id", ondelete="CASCADE"), nullable=False
+        Integer,
+        nullable=False,
     )
+
     original_sale_item_id: Mapped[int] = mapped_column(
-        ForeignKey("sale_items.id", ondelete="RESTRICT"), nullable=False
+        Integer,
+        nullable=False,
     )
+
     replacement_variant_id: Mapped[int] = mapped_column(
-        ForeignKey("product_variants.id", ondelete="RESTRICT"), nullable=False
+        Integer,
+        nullable=False,
     )
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    quantity: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
     original_unit_price: Mapped[Decimal] = mapped_column(
-        Numeric(10, 2), nullable=False
+        Numeric(10, 2),
+        nullable=False,
     )
+
     replacement_unit_price: Mapped[Decimal] = mapped_column(
-        Numeric(10, 2), nullable=False
+        Numeric(10, 2),
+        nullable=False,
     )
 
-    exchange: Mapped["Exchange"] = relationship(back_populates="items")
-
+    exchange: Mapped["Exchange"] = relationship(
+        back_populates="items",
+    )
