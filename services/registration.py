@@ -1,5 +1,7 @@
+
 import os
-import smtplib
+
+import streamlit as st
 
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -25,26 +27,88 @@ class RegistrationWorkflowError(Exception):
     """Raised when registration workflow fails."""
 
 
-def build_verification_url(token: str) -> str:
-    """Build a secure HTTPS verification URL."""
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
 
-    base_url = os.getenv("VYNTORA_BASE_URL", "").strip()
+def get_base_url() -> str:
+    """
+    Read VYNTORA_BASE_URL from Streamlit Secrets first.
+    Fall back to local environment variables.
+    """
+
+    try:
+        value = st.secrets.get("VYNTORA_BASE_URL")
+
+        if value and str(value).strip():
+            return str(value).strip()
+
+    except Exception:
+        pass
+
+    return os.getenv(
+        "VYNTORA_BASE_URL",
+        "",
+    ).strip()
+
+
+# --------------------------------------------------
+# VERIFICATION URL
+# --------------------------------------------------
+
+def build_verification_url(token: str) -> str:
+    """
+    Build a secure email verification URL.
+
+    Local development:
+        http://localhost:8501
+
+    Production:
+        https://your-vyntora-app.streamlit.app
+    """
+
+    base_url = get_base_url()
 
     if not base_url:
-        raise RuntimeError("VYNTORA_BASE_URL is not configured.")
+        raise RuntimeError(
+            "VYNTORA_BASE_URL is not configured."
+        )
 
     parsed = urlsplit(base_url)
 
+    is_localhost = parsed.hostname in (
+        "localhost",
+        "127.0.0.1",
+    )
+
+    valid_scheme = (
+        parsed.scheme == "https"
+        or (
+            parsed.scheme == "http"
+            and is_localhost
+        )
+    )
+
     if (
-        parsed.scheme != "https"
+        not valid_scheme
         or not parsed.netloc
         or parsed.username
         or parsed.password
         or parsed.fragment
     ):
-        raise RuntimeError("A valid HTTPS application URL is required.")
+        raise RuntimeError(
+            "Use HTTPS in production. "
+            "HTTP is permitted only for localhost development."
+        )
 
-    query = urlencode({"verify": token})
+    if parsed.query:
+        raise RuntimeError(
+            "VYNTORA_BASE_URL must not contain query parameters."
+        )
+
+    query = urlencode({
+        "verify": token,
+    })
 
     return urlunsplit((
         parsed.scheme,
@@ -55,10 +119,18 @@ def build_verification_url(token: str) -> str:
     ))
 
 
-def _send_verification(user_id, email: str) -> None:
-    """Generate and send a verification email."""
+# --------------------------------------------------
+# EMAIL VERIFICATION
+# --------------------------------------------------
+
+def _send_verification(
+    user_id,
+    email: str,
+) -> None:
+    """Generate and send an email verification link."""
 
     token = generate_verification_token(user_id)
+
     verification_url = build_verification_url(token)
 
     send_verification_email(
@@ -67,7 +139,14 @@ def _send_verification(user_id, email: str) -> None:
     )
 
 
-def register_and_send_verification(email: str, password: str):
+# --------------------------------------------------
+# REGISTRATION WORKFLOW
+# --------------------------------------------------
+
+def register_and_send_verification(
+    email: str,
+    password: str,
+):
     """
     Register a new unverified user and send verification email.
 
@@ -76,35 +155,59 @@ def register_and_send_verification(email: str, password: str):
     """
 
     # Validate configuration before creating the account.
-    if not os.getenv("VYNTORA_BASE_URL", "").strip():
+    if not get_base_url():
         raise RegistrationWorkflowError(
             "Registration is temporarily unavailable."
         )
 
     try:
+
         email = normalize_email(email)
 
         # Validate the URL before creating the user.
-        build_verification_url("configuration-check")
+        build_verification_url(
+            "configuration-check"
+        )
 
-        user = register_user(email, password)
+        user = register_user(
+            email,
+            password,
+        )
 
-    except (ValueError, RegistrationError) as error:
-        raise RegistrationWorkflowError(str(error)) from error
+    except (
+        ValueError,
+        RegistrationError,
+    ) as error:
+
+        raise RegistrationWorkflowError(
+            str(error)
+        ) from error
+
+    except RuntimeError as error:
+
+        raise RegistrationWorkflowError(
+            "Registration configuration is invalid."
+        ) from error
 
     try:
-        _send_verification(user.id, user.email)
+
+        _send_verification(
+            user.id,
+            user.email,
+        )
 
         return {
             "success": True,
             "account_created": True,
             "email_sent": True,
             "message": (
-                "Account created. Check your email to verify it."
+                "Account created. "
+                "Check your email to verify it."
             ),
         }
 
     except Exception:
+
         return {
             "success": True,
             "account_created": True,
@@ -117,7 +220,13 @@ def register_and_send_verification(email: str, password: str):
         }
 
 
-def resend_verification_email(email: str):
+# --------------------------------------------------
+# RESEND VERIFICATION EMAIL
+# --------------------------------------------------
+
+def resend_verification_email(
+    email: str,
+):
     """
     Resend verification email for an existing unverified account.
 
@@ -134,13 +243,19 @@ def resend_verification_email(email: str):
     }
 
     try:
+
         email = normalize_email(email)
+
     except ValueError:
+
         return generic_response
 
     with SessionLocal() as session:
+
         user = session.scalar(
-            select(User).where(User.email == email)
+            select(User).where(
+                User.email == email
+            )
         )
 
         if (
@@ -148,14 +263,21 @@ def resend_verification_email(email: str):
             or not user.is_active
             or user.email_verified_at is not None
         ):
+
             return generic_response
 
         user_id = user.id
         recipient_email = user.email
 
     try:
-        _send_verification(user_id, recipient_email)
+
+        _send_verification(
+            user_id,
+            recipient_email,
+        )
+
     except Exception:
+
         # Do not expose account or SMTP details.
         pass
 

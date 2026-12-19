@@ -1,24 +1,38 @@
+
 import os
 import smtplib
 
+import streamlit as st
+
 from email.message import EmailMessage
+from urllib.parse import urlsplit
+
+
+def get_setting(name, default=None):
+    """Read Streamlit Secrets first, then environment variables."""
+
+    try:
+        value = st.secrets.get(name)
+
+        if value is not None and str(value).strip():
+            return value
+
+    except Exception:
+        pass
+
+    return os.getenv(name, default)
 
 
 def send_verification_email(
     recipient_email: str,
     verification_url: str,
 ) -> bool:
-    """
-    Send an email verification link using SMTP.
 
-    SMTP credentials must come from environment variables.
-    """
-
-    smtp_host = os.getenv("SMTP_HOST")
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_username = os.getenv("SMTP_USERNAME")
-    smtp_password = os.getenv("SMTP_PASSWORD")
-    sender_email = os.getenv("SMTP_FROM_EMAIL")
+    smtp_host = get_setting("SMTP_HOST")
+    smtp_port = int(get_setting("SMTP_PORT", "587"))
+    smtp_username = get_setting("SMTP_USERNAME")
+    smtp_password = get_setting("SMTP_PASSWORD")
+    sender_email = get_setting("SMTP_FROM_EMAIL")
 
     required_settings = [
         smtp_host,
@@ -28,13 +42,32 @@ def send_verification_email(
     ]
 
     if not all(required_settings):
-        raise RuntimeError(
-            "Email service is not configured."
-        )
+        raise RuntimeError("Email service is not configured.")
 
-    if not verification_url.startswith("https://"):
+    parsed = urlsplit(verification_url)
+
+    is_localhost = parsed.hostname in (
+        "localhost",
+        "127.0.0.1",
+    )
+
+    valid_scheme = (
+        parsed.scheme == "https"
+        or (
+            parsed.scheme == "http"
+            and is_localhost
+        )
+    )
+
+    if (
+        not valid_scheme
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+    ):
         raise ValueError(
-            "Verification URL must use HTTPS."
+            "Verification URL must use HTTPS in production."
         )
 
     message = EmailMessage()
@@ -59,12 +92,20 @@ VYNTORA Team
 """
     )
 
-    with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+    with smtplib.SMTP(
+        smtp_host,
+        smtp_port,
+        timeout=20,
+    ) as server:
+
         server.ehlo()
         server.starttls()
         server.ehlo()
 
-        server.login(smtp_username, smtp_password)
+        server.login(
+            smtp_username,
+            smtp_password,
+        )
 
         server.send_message(message)
 

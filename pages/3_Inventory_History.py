@@ -1,18 +1,50 @@
 
 import pandas as pd
 import streamlit as st
+
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from database.db import SessionLocal
+from database.tenant import business_connection
+from services.page_guard import require_page_context
 
+
+# ============================================================
+# PAGE CONFIGURATION
+# ============================================================
 
 st.set_page_config(
-    page_title="Inventory History | Garment Store",
+    page_title="Inventory History | VYNTORA",
     page_icon="📜",
     layout="wide",
 )
 
+
+# ============================================================
+# AUTHENTICATION AND BUSINESS CONTEXT
+# ============================================================
+
+membership = require_page_context()
+
+user = membership.user
+business = membership.business
+role = membership.role
+
+BUSINESS_ID = business.id
+
+
+# ============================================================
+# PAGE HEADER
+# ============================================================
+
 st.title("📜 Inventory Movement History")
+
+st.caption(
+    f"Business: {business.name} | "
+    f"Account: {user.email} | "
+    f"Role: {role.title()}"
+)
+
 st.write(
     "View previous stock adjustments, including quantities, "
     "reasons, and timestamps."
@@ -21,8 +53,18 @@ st.write(
 st.divider()
 
 
-def load_movement_history():
-    """Retrieve stock movement records with their product details."""
+# ============================================================
+# LOAD INVENTORY MOVEMENT HISTORY
+# ============================================================
+
+def load_movement_history(business_id):
+    """
+    Retrieve inventory movement records belonging
+    exclusively to the authenticated business.
+
+    Uses transaction-local tenant context and
+    explicit business_id filtering.
+    """
 
     query = text(
         """
@@ -39,107 +81,225 @@ def load_movement_history():
             im.change_quantity AS "Change",
             im.new_stock AS "New Stock",
             im.reason AS "Reason"
+
         FROM public.inventory_movements im
+
         JOIN public.product_variants pv
             ON pv.id = im.variant_id
+           AND pv.business_id = im.business_id
+
         JOIN public.products p
             ON p.id = pv.product_id
-        ORDER BY im.created_at DESC, im.id DESC
+           AND p.business_id = pv.business_id
+
+        WHERE im.business_id = :business_id
+          AND pv.business_id = :business_id
+          AND p.business_id = :business_id
+
+        ORDER BY
+            im.created_at DESC,
+            im.id DESC
         """
     )
 
-    with SessionLocal() as session:
-        result = session.execute(query)
-        return pd.DataFrame(result.mappings().all())
+    with business_connection(business_id) as connection:
 
+        result = connection.execute(
+            query,
+            {
+                "business_id": str(business_id),
+            },
+        )
+
+        # Materialize the complete result before
+        # the database connection closes.
+        history = pd.DataFrame(
+            result.mappings().all()
+        )
+
+        return history
+
+
+# ============================================================
+# FETCH DATA
+# ============================================================
 
 try:
-    history = load_movement_history()
 
-except Exception as error:
-    st.error("Unable to load inventory history.")
-    st.code(str(error))
+    history = load_movement_history(BUSINESS_ID)
+
+except SQLAlchemyError:
+
+    st.error(
+        "Unable to load inventory history."
+    )
+
     st.stop()
 
 
+# ============================================================
+# EMPTY STATE
+# ============================================================
+
 if history.empty:
+
     st.info(
         "No inventory movements have been recorded yet. "
         "Go to Inventory Management and make a stock adjustment "
         "to create your first history record."
     )
 
-else:
-    total_movements = len(history)
+    st.stop()
 
-    total_added = int(
-        history.loc[history["Change"] > 0, "Change"].sum()
+
+# ============================================================
+# SUMMARY METRICS
+# ============================================================
+
+total_movements = len(history)
+
+total_added = int(
+    history.loc[
+        history["Change"] > 0,
+        "Change",
+    ].sum()
+)
+
+total_removed = abs(
+    int(
+        history.loc[
+            history["Change"] < 0,
+            "Change",
+        ].sum()
+    )
+)
+
+
+col1, col2, col3 = st.columns(3)
+
+col1.metric(
+    "Total Movements",
+    f"{total_movements:,}",
+)
+
+col2.metric(
+    "Units Added",
+    f"{total_added:,}",
+)
+
+col3.metric(
+    "Units Removed",
+    f"{total_removed:,}",
+)
+
+st.divider()
+
+
+# ============================================================
+# SEARCH AND FILTER
+# ============================================================
+
+st.subheader("Search and Filter")
+
+col1, col2 = st.columns(2)
+
+with col1:
+
+    search = st.text_input(
+        "Search history",
+        placeholder="Product name, SKU, or reason",
     )
 
-    total_removed = abs(
-        int(history.loc[history["Change"] < 0, "Change"].sum())
+with col2:
+
+    movement_types = [
+        "All"
+    ] + sorted(
+        history["Movement Type"]
+        .dropna()
+        .unique()
+        .tolist()
     )
 
-    col1, col2, col3 = st.columns(3)
+    selected_type = st.selectbox(
+        "Movement Type",
+        movement_types,
+    )
 
-    col1.metric("Total Movements", total_movements)
-    col2.metric("Units Added", total_added)
-    col3.metric("Units Removed", total_removed)
 
-    st.divider()
-    st.subheader("Search and Filter")
+# ============================================================
+# APPLY FILTERS
+# ============================================================
 
-    col1, col2 = st.columns(2)
+filtered = history.copy()
 
-    with col1:
-        search = st.text_input(
-            "Search history",
-            placeholder="Product name, SKU, or reason",
+
+# ------------------------------------------------------------
+# SEARCH
+# ------------------------------------------------------------
+
+if search.strip():
+
+    term = search.strip().lower()
+
+    search_columns = [
+        "Product",
+        "SKU",
+        "Reason",
+        "Category",
+    ]
+
+    mask = filtered[search_columns].apply(
+        lambda column: column.astype(str)
+        .str.lower()
+        .str.contains(
+            term,
+            regex=False,
         )
+    ).any(axis=1)
 
-    with col2:
-        movement_types = ["All"] + sorted(
-            history["Movement Type"].dropna().unique().tolist()
+    filtered = filtered[mask]
+
+
+# ------------------------------------------------------------
+# MOVEMENT TYPE FILTER
+# ------------------------------------------------------------
+
+if selected_type != "All":
+
+    filtered = filtered[
+        filtered["Movement Type"] == selected_type
+    ]
+
+
+# ============================================================
+# DISPLAY MOVEMENT RECORDS
+# ============================================================
+
+st.divider()
+
+st.subheader("Movement Records")
+
+display_history = filtered.copy()
+
+if not display_history.empty:
+
+    display_history["Date & Time"] = pd.to_datetime(
+        display_history["Date & Time"],
+        errors="coerce",
+    ).dt.strftime(
+        "%d %b %Y, %I:%M:%S %p"
+    )
+
+    display_history["Change"] = (
+        display_history["Change"].apply(
+            lambda value: (
+                f"+{value}"
+                if value > 0
+                else str(value)
+            )
         )
-
-        selected_type = st.selectbox(
-            "Movement Type",
-            movement_types,
-        )
-
-    filtered = history.copy()
-
-    if search.strip():
-        term = search.strip().lower()
-
-        search_columns = ["Product", "SKU", "Reason", "Category"]
-
-        mask = filtered[search_columns].apply(
-            lambda column: column.astype(str)
-            .str.lower()
-            .str.contains(term, regex=False)
-        ).any(axis=1)
-
-        filtered = filtered[mask]
-
-    if selected_type != "All":
-        filtered = filtered[
-            filtered["Movement Type"] == selected_type
-        ]
-
-    display_history = filtered.copy()
-
-    if not display_history.empty:
-        display_history["Date & Time"] = pd.to_datetime(
-            display_history["Date & Time"],
-            errors="coerce",
-        ).dt.strftime("%d %b %Y, %I:%M:%S %p")
-
-        display_history["Change"] = display_history["Change"].apply(
-            lambda value: f"+{value}" if value > 0 else str(value)
-        )
-
-    st.subheader("Movement Records")
+    )
 
     st.dataframe(
         display_history,
@@ -147,15 +307,32 @@ else:
         hide_index=True,
     )
 
-    st.caption(f"Showing {len(filtered)} of {total_movements} records.")
+else:
 
-    if not filtered.empty:
-        csv_data = filtered.to_csv(index=False).encode("utf-8-sig")
+    st.info(
+        "No inventory movement records match your filters."
+    )
 
-        st.download_button(
-            label="Download History as CSV",
-            data=csv_data,
-            file_name="inventory_movement_history.csv",
-            mime="text/csv",
-        )
 
+st.caption(
+    f"Showing {len(filtered):,} of "
+    f"{total_movements:,} records."
+)
+
+
+# ============================================================
+# CSV EXPORT
+# ============================================================
+
+if not filtered.empty:
+
+    csv_data = filtered.to_csv(
+        index=False,
+    ).encode("utf-8-sig")
+
+    st.download_button(
+        label="Download History as CSV",
+        data=csv_data,
+        file_name="inventory_movement_history.csv",
+        mime="text/csv",
+    )

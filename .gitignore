@@ -43,3 +43,9 @@ desktop.ini
 /test_returns_manual.py
 
 .streamlit/secrets.toml
+# Temporary development and diagnostic scripts
+/inspect_products.py
+/test_app_role.py
+/test_tenant_context.py
+/verify_test_database.py
+/test_connection.py

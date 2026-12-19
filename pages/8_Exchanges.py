@@ -3,10 +3,12 @@ from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
+
 from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.db import SessionLocal
+from database.tenant import business_session
+
 from database.models import (
     Sale,
     SaleItem,
@@ -17,8 +19,14 @@ from database.models import (
     Exchange,
     ExchangeItem,
 )
-from services.exchanges import process_exchange
 
+from services.exchanges import process_exchange
+from services.page_guard import require_page_context
+
+
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
 
 st.set_page_config(
     page_title="Exchanges",
@@ -26,10 +34,43 @@ st.set_page_config(
     layout="wide",
 )
 
+
+# --------------------------------------------------
+# AUTHENTICATION AND BUSINESS CONTEXT
+# --------------------------------------------------
+
+context = require_page_context()
+
+user = context.user
+business = context.business
+role = context.role
+
+BUSINESS_ID = str(business.id)
+
+CAN_MANAGE_EXCHANGES = role in ("owner", "manager")
+
+
+# --------------------------------------------------
+# PAGE HEADER
+# --------------------------------------------------
+
 st.title("🔄 Exchanges")
+
 st.caption(
-    "Exchange garments, calculate price differences, and record payment details."
+    "Exchange garments, calculate price differences, "
+    "and record payment details."
 )
+
+if not CAN_MANAGE_EXCHANGES:
+    st.info(
+        "You have read-only access to exchange records. "
+        "Contact the business owner or manager for exchange processing."
+    )
+
+
+# --------------------------------------------------
+# PAYMENT METHODS
+# --------------------------------------------------
 
 PAYMENT_METHODS = [
     "Cash",
@@ -40,10 +81,20 @@ PAYMENT_METHODS = [
 ]
 
 
+# --------------------------------------------------
+# LOAD BUSINESS SALES
+# --------------------------------------------------
+
 def load_sales():
-    with SessionLocal() as session:
+
+    with business_session(BUSINESS_ID) as session:
+
         sales = session.execute(
-            select(Sale).order_by(
+            select(Sale)
+            .where(
+                Sale.business_id == BUSINESS_ID
+            )
+            .order_by(
                 Sale.sale_date.desc(),
                 Sale.id.desc(),
             )
@@ -54,32 +105,62 @@ def load_sales():
                 "id": sale.id,
                 "invoice": sale.invoice_number,
                 "date": sale.sale_date,
-                "customer": sale.customer_name or "Walk-in Customer",
+                "customer": (
+                    sale.customer_name or "Walk-in Customer"
+                ),
                 "phone": sale.customer_phone or "-",
             }
             for sale in sales
         ]
 
 
+# --------------------------------------------------
+# LOAD ORIGINAL SALE ITEMS
+# --------------------------------------------------
+
 def load_original_items(sale_id):
-    with SessionLocal() as session:
+
+    with business_session(BUSINESS_ID) as session:
+
         rows = session.execute(
-            select(SaleItem, ProductVariant, Product)
+            select(
+                SaleItem,
+                ProductVariant,
+                Product,
+            )
             .join(
                 ProductVariant,
-                ProductVariant.id == SaleItem.variant_id,
+                (
+                    (ProductVariant.id == SaleItem.variant_id)
+                    & (
+                        ProductVariant.business_id
+                        == SaleItem.business_id
+                    )
+                ),
             )
             .join(
                 Product,
-                Product.id == ProductVariant.product_id,
+                (
+                    (Product.id == ProductVariant.product_id)
+                    & (
+                        Product.business_id
+                        == ProductVariant.business_id
+                    )
+                ),
             )
-            .where(SaleItem.sale_id == sale_id)
+            .where(
+                SaleItem.sale_id == sale_id,
+                SaleItem.business_id == BUSINESS_ID,
+                ProductVariant.business_id == BUSINESS_ID,
+                Product.business_id == BUSINESS_ID,
+            )
             .order_by(SaleItem.id)
         ).all()
 
         result = []
 
         for item, variant, product in rows:
+
             returned = session.execute(
                 select(
                     func.coalesce(
@@ -89,10 +170,18 @@ def load_original_items(sale_id):
                 )
                 .join(
                     SalesReturn,
-                    SalesReturn.id == SalesReturnItem.return_id,
+                    (
+                        (SalesReturn.id == SalesReturnItem.return_id)
+                        & (
+                            SalesReturn.business_id
+                            == SalesReturnItem.business_id
+                        )
+                    ),
                 )
                 .where(
                     SalesReturn.sale_id == sale_id,
+                    SalesReturn.business_id == BUSINESS_ID,
+                    SalesReturnItem.business_id == BUSINESS_ID,
                     SalesReturnItem.sale_item_id == item.id,
                 )
             ).scalar_one()
@@ -106,10 +195,18 @@ def load_original_items(sale_id):
                 )
                 .join(
                     Exchange,
-                    Exchange.id == ExchangeItem.exchange_id,
+                    (
+                        (Exchange.id == ExchangeItem.exchange_id)
+                        & (
+                            Exchange.business_id
+                            == ExchangeItem.business_id
+                        )
+                    ),
                 )
                 .where(
                     Exchange.sale_id == sale_id,
+                    Exchange.business_id == BUSINESS_ID,
+                    ExchangeItem.business_id == BUSINESS_ID,
                     ExchangeItem.original_sale_item_id == item.id,
                 )
             ).scalar_one()
@@ -119,7 +216,7 @@ def load_original_items(sale_id):
 
             remaining = max(
                 0,
-                item.quantity - returned - exchanged,
+                int(item.quantity) - returned - exchanged,
             )
 
             result.append(
@@ -143,15 +240,32 @@ def load_original_items(sale_id):
         return result
 
 
+# --------------------------------------------------
+# LOAD REPLACEMENT VARIANTS
+# --------------------------------------------------
+
 def load_replacement_variants():
-    with SessionLocal() as session:
+
+    with business_session(BUSINESS_ID) as session:
+
         rows = session.execute(
-            select(ProductVariant, Product)
+            select(
+                ProductVariant,
+                Product,
+            )
             .join(
                 Product,
-                Product.id == ProductVariant.product_id,
+                (
+                    (Product.id == ProductVariant.product_id)
+                    & (
+                        Product.business_id
+                        == ProductVariant.business_id
+                    )
+                ),
             )
             .where(
+                ProductVariant.business_id == BUSINESS_ID,
+                Product.business_id == BUSINESS_ID,
                 ProductVariant.is_active.is_(True),
                 Product.is_active.is_(True),
                 ProductVariant.stock_quantity > 0,
@@ -166,6 +280,7 @@ def load_replacement_variants():
         result = []
 
         for variant, product in rows:
+
             stock = (
                 variant.stock_quantity
                 if variant.stock_quantity is not None
@@ -191,13 +306,29 @@ def load_replacement_variants():
         return result
 
 
+# --------------------------------------------------
+# LOAD EXCHANGE HISTORY
+# --------------------------------------------------
+
 def load_exchange_history():
-    with SessionLocal() as session:
+
+    with business_session(BUSINESS_ID) as session:
+
         rows = session.execute(
-            select(Exchange, Sale)
+            select(
+                Exchange,
+                Sale,
+            )
             .join(
                 Sale,
-                Sale.id == Exchange.sale_id,
+                (
+                    (Sale.id == Exchange.sale_id)
+                    & (Sale.business_id == Exchange.business_id)
+                ),
+            )
+            .where(
+                Exchange.business_id == BUSINESS_ID,
+                Sale.business_id == BUSINESS_ID,
             )
             .order_by(
                 Exchange.exchange_date.desc(),
@@ -208,6 +339,7 @@ def load_exchange_history():
         history = []
 
         for exchange, sale in rows:
+
             items = session.execute(
                 select(
                     ExchangeItem,
@@ -216,15 +348,32 @@ def load_exchange_history():
                 )
                 .join(
                     ProductVariant,
-                    ProductVariant.id
-                    == ExchangeItem.replacement_variant_id,
+                    (
+                        (
+                            ProductVariant.id
+                            == ExchangeItem.replacement_variant_id
+                        )
+                        & (
+                            ProductVariant.business_id
+                            == ExchangeItem.business_id
+                        )
+                    ),
                 )
                 .join(
                     Product,
-                    Product.id == ProductVariant.product_id,
+                    (
+                        (Product.id == ProductVariant.product_id)
+                        & (
+                            Product.business_id
+                            == ProductVariant.business_id
+                        )
+                    ),
                 )
                 .where(
-                    ExchangeItem.exchange_id == exchange.id
+                    ExchangeItem.exchange_id == exchange.id,
+                    ExchangeItem.business_id == BUSINESS_ID,
+                    ProductVariant.business_id == BUSINESS_ID,
+                    Product.business_id == BUSINESS_ID,
                 )
             ).all()
 
@@ -270,6 +419,10 @@ def load_exchange_history():
         return history
 
 
+# --------------------------------------------------
+# TABS
+# --------------------------------------------------
+
 tab_new, tab_history = st.tabs(
     [
         "➕ New Exchange",
@@ -278,355 +431,383 @@ tab_new, tab_history = st.tabs(
 )
 
 
-# ---------------------------------------------------------
+# --------------------------------------------------
 # NEW EXCHANGE
-# ---------------------------------------------------------
+# --------------------------------------------------
 
 with tab_new:
+
     st.subheader("Process Garment Exchange")
 
-    try:
-        sales = load_sales()
-        variants = load_replacement_variants()
+    if not CAN_MANAGE_EXCHANGES:
 
-        if not sales:
-            st.info(
-                "No sales found. Complete a sale before processing "
-                "an exchange."
-            )
+        st.info(
+            "Exchange processing is restricted to owners and managers."
+        )
 
-        elif not variants:
-            st.warning(
-                "No active replacement products have available stock."
-            )
+    else:
 
-        else:
-            sale_by_id = {
-                sale["id"]: sale
-                for sale in sales
-            }
+        try:
 
-            selected_sale_id = st.selectbox(
-                "Original Sales Invoice",
-                options=list(sale_by_id),
-                format_func=lambda sale_id: (
-                    f"{sale_by_id[sale_id]['invoice']} | "
-                    f"{sale_by_id[sale_id]['customer']} | "
-                    f"{sale_by_id[sale_id]['date'].strftime('%d-%m-%Y %H:%M')}"
-                ),
-            )
+            sales = load_sales()
 
-            selected_sale = sale_by_id[selected_sale_id]
+            variants = load_replacement_variants()
 
-            st.write(
-                f"**Customer:** {selected_sale['customer']}"
-            )
-            st.write(
-                f"**Phone:** {selected_sale['phone']}"
-            )
+            if not sales:
 
-            original_items = load_original_items(
-                selected_sale_id
-            )
+                st.info(
+                    "No sales found. Complete a sale before "
+                    "processing an exchange."
+                )
 
-            if not original_items:
+            elif not variants:
+
                 st.warning(
-                    "No products were found in this sale."
+                    "No active replacement products have available stock."
                 )
 
             else:
-                original_df = pd.DataFrame(
-                    [
-                        {
-                            "Sale Item ID": item["sale_item_id"],
-                            "Product": item["product"],
-                            "SKU": item["sku"],
-                            "Size": item["size"],
-                            "Color": item["color"],
-                            "Sold": item["sold"],
-                            "Returned": item["returned"],
-                            "Previously Exchanged": item["exchanged"],
-                            "Eligible Quantity": item["remaining"],
-                            "Original Unit Price (₹)": float(
-                                item["price"]
-                            ),
-                        }
-                        for item in original_items
-                    ]
+
+                sale_by_id = {
+                    sale["id"]: sale
+                    for sale in sales
+                }
+
+                selected_sale_id = st.selectbox(
+                    "Original Sales Invoice",
+                    options=list(sale_by_id),
+                    format_func=lambda sale_id: (
+                        f"{sale_by_id[sale_id]['invoice']} | "
+                        f"{sale_by_id[sale_id]['customer']} | "
+                        f"{sale_by_id[sale_id]['date'].strftime('%d-%m-%Y %H:%M')}"
+                    ),
                 )
 
-                st.dataframe(
-                    original_df,
-                    use_container_width=True,
-                    hide_index=True,
+                selected_sale = sale_by_id[selected_sale_id]
+
+                st.write(
+                    f"**Customer:** {selected_sale['customer']}"
                 )
 
-                eligible_items = [
-                    item
-                    for item in original_items
-                    if item["remaining"] > 0
-                ]
+                st.write(
+                    f"**Phone:** {selected_sale['phone']}"
+                )
 
-                if not eligible_items:
+                original_items = load_original_items(
+                    selected_sale_id
+                )
+
+                if not original_items:
+
                     st.warning(
-                        "All units in this sale have already been "
-                        "returned or exchanged."
+                        "No products were found in this sale."
                     )
 
                 else:
-                    st.markdown("### Exchange Details")
 
-                    original_by_id = {
-                        item["sale_item_id"]: item
-                        for item in eligible_items
-                    }
-
-                    variant_by_id = {
-                        item["id"]: item
-                        for item in variants
-                    }
-
-                    with st.form("exchange_form"):
-                        original_item_id = st.selectbox(
-                            "Garment being returned",
-                            options=list(original_by_id),
-                            format_func=lambda item_id: (
-                                f"{original_by_id[item_id]['product']} | "
-                                f"Size: "
-                                f"{original_by_id[item_id]['size']} | "
-                                f"Color: "
-                                f"{original_by_id[item_id]['color']} | "
-                                f"Eligible: "
-                                f"{original_by_id[item_id]['remaining']}"
-                            ),
-                        )
-
-                        original_item = original_by_id[
-                            original_item_id
+                    original_df = pd.DataFrame(
+                        [
+                            {
+                                "Sale Item ID": item["sale_item_id"],
+                                "Product": item["product"],
+                                "SKU": item["sku"],
+                                "Size": item["size"],
+                                "Color": item["color"],
+                                "Sold": item["sold"],
+                                "Returned": item["returned"],
+                                "Previously Exchanged": item["exchanged"],
+                                "Eligible Quantity": item["remaining"],
+                                "Original Unit Price (₹)": float(
+                                    item["price"]
+                                ),
+                            }
+                            for item in original_items
                         ]
+                    )
 
-                        replacement_variant_id = st.selectbox(
-                            "Replacement garment",
-                            options=list(variant_by_id),
-                            format_func=lambda variant_id: (
-                                f"{variant_by_id[variant_id]['label']} | "
-                                f"Stock: "
-                                f"{variant_by_id[variant_id]['stock']} | "
-                                f"Price: ₹"
-                                f"{variant_by_id[variant_id]['price']:,.2f}"
-                            ),
+                    st.dataframe(
+                        original_df,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                    eligible_items = [
+                        item
+                        for item in original_items
+                        if item["remaining"] > 0
+                    ]
+
+                    if not eligible_items:
+
+                        st.warning(
+                            "All units in this sale have already "
+                            "been returned or exchanged."
                         )
 
-                        replacement = variant_by_id[
-                            replacement_variant_id
-                        ]
+                    else:
 
-                        max_quantity = min(
-                            int(original_item["remaining"]),
-                            int(replacement["stock"]),
-                        )
+                        st.markdown("### Exchange Details")
 
-                        if max_quantity < 1:
-                            st.warning(
-                                "The selected replacement has no "
-                                "available stock, or no original "
-                                "units remain eligible."
-                            )
-                            quantity = 1
+                        original_by_id = {
+                            item["sale_item_id"]: item
+                            for item in eligible_items
+                        }
 
-                        else:
-                            quantity = st.number_input(
-                                "Quantity to exchange",
-                                min_value=1,
-                                max_value=max_quantity,
-                                value=1,
-                                step=1,
-                            )
+                        variant_by_id = {
+                            item["id"]: item
+                            for item in variants
+                        }
 
-                        original_value = (
-                            original_item["price"] * int(quantity)
-                        )
+                        with st.form("exchange_form"):
 
-                        replacement_value = (
-                            replacement["price"] * int(quantity)
-                        )
-
-                        difference = (
-                            replacement_value - original_value
-                        )
-
-                        additional_payment = max(
-                            difference,
-                            Decimal("0.00"),
-                        )
-
-                        refund_amount = max(
-                            -difference,
-                            Decimal("0.00"),
-                        )
-
-                        st.divider()
-
-                        col1, col2 = st.columns(2)
-
-                        col1.metric(
-                            "Value of Returned Garments",
-                            f"₹{original_value:,.2f}",
-                        )
-
-                        col2.metric(
-                            "Value of Replacement Garments",
-                            f"₹{replacement_value:,.2f}",
-                        )
-
-                        if additional_payment > 0:
-                            st.success(
-                                "Customer must pay an additional "
-                                f"₹{additional_payment:,.2f}."
+                            original_item_id = st.selectbox(
+                                "Garment being returned",
+                                options=list(original_by_id),
+                                format_func=lambda item_id: (
+                                    f"{original_by_id[item_id]['product']} | "
+                                    f"Size: {original_by_id[item_id]['size']} | "
+                                    f"Color: {original_by_id[item_id]['color']} | "
+                                    f"Eligible: {original_by_id[item_id]['remaining']}"
+                                ),
                             )
 
-                        elif refund_amount > 0:
-                            st.info(
-                                "Customer is due a refund of "
-                                f"₹{refund_amount:,.2f}."
+                            original_item = original_by_id[
+                                original_item_id
+                            ]
+
+                            replacement_variant_id = st.selectbox(
+                                "Replacement garment",
+                                options=list(variant_by_id),
+                                format_func=lambda variant_id: (
+                                    f"{variant_by_id[variant_id]['label']} | "
+                                    f"Stock: {variant_by_id[variant_id]['stock']} | "
+                                    f"Price: ₹"
+                                    f"{variant_by_id[variant_id]['price']:,.2f}"
+                                ),
                             )
 
-                        else:
-                            st.info(
-                                "There is no price difference."
+                            replacement = variant_by_id[
+                                replacement_variant_id
+                            ]
+
+                            max_quantity = min(
+                                int(original_item["remaining"]),
+                                int(replacement["stock"]),
                             )
 
-                        payment_method = st.selectbox(
-                            "Payment Method for Additional Payment",
-                            options=PAYMENT_METHODS,
-                            disabled=additional_payment == 0,
-                        )
+                            if max_quantity < 1:
 
-                        reason = st.selectbox(
-                            "Reason for Exchange",
-                            options=[
-                                "Size issue",
-                                "Color issue",
-                                "Defective product",
-                                "Wrong item",
-                                "Customer preference",
-                                "Other",
-                            ],
-                        )
-
-                        notes = st.text_area(
-                            "Additional Notes (optional)"
-                        )
-
-                        st.caption(
-                            "The payment method is stored for reference. "
-                            "The application does not itself collect "
-                            "payments or issue actual refunds."
-                        )
-
-                        submitted = st.form_submit_button(
-                            "Complete Exchange",
-                            type="primary",
-                            use_container_width=True,
-                        )
-
-                        if submitted:
-                            if (
-                                max_quantity < 1
-                                or int(quantity) > max_quantity
-                            ):
-                                st.error(
-                                    "The selected quantity exceeds "
-                                    "the available stock or eligible "
-                                    "original quantity."
+                                st.warning(
+                                    "The selected replacement has no "
+                                    "available stock, or no original "
+                                    "units remain eligible."
                                 )
 
-                            elif (
-                                original_item["variant_id"]
-                                == replacement_variant_id
-                            ):
-                                st.error(
-                                    "Choose a different product variant "
-                                    "for the replacement."
+                                quantity = 0
+
+                            else:
+
+                                quantity = st.number_input(
+                                    "Quantity to exchange",
+                                    min_value=1,
+                                    max_value=max_quantity,
+                                    value=1,
+                                    step=1,
+                                )
+
+                            original_value = (
+                                original_item["price"] * int(quantity)
+                            )
+
+                            replacement_value = (
+                                replacement["price"] * int(quantity)
+                            )
+
+                            difference = (
+                                replacement_value - original_value
+                            )
+
+                            additional_payment = max(
+                                difference,
+                                Decimal("0.00"),
+                            )
+
+                            refund_amount = max(
+                                -difference,
+                                Decimal("0.00"),
+                            )
+
+                            st.divider()
+
+                            col1, col2 = st.columns(2)
+
+                            col1.metric(
+                                "Value of Returned Garments",
+                                f"₹{original_value:,.2f}",
+                            )
+
+                            col2.metric(
+                                "Value of Replacement Garments",
+                                f"₹{replacement_value:,.2f}",
+                            )
+
+                            if additional_payment > 0:
+
+                                st.success(
+                                    "Customer must pay an additional "
+                                    f"₹{additional_payment:,.2f}."
+                                )
+
+                            elif refund_amount > 0:
+
+                                st.info(
+                                    "Customer is due a refund of "
+                                    f"₹{refund_amount:,.2f}."
                                 )
 
                             else:
-                                result = process_exchange(
-                                    sale_id=selected_sale_id,
-                                    original_sale_item_id=(
-                                        original_item_id
-                                    ),
-                                    replacement_variant_id=(
-                                        replacement_variant_id
-                                    ),
-                                    quantity=int(quantity),
-                                    reason=reason,
-                                    notes=notes,
-                                    payment_method=payment_method,
+
+                                st.info(
+                                    "There is no price difference."
                                 )
 
-                                if result.get("success"):
-                                    st.success(
-                                        "Exchange completed successfully! "
-                                        f"Exchange Number: "
-                                        f"{result['exchange_number']}"
+                            payment_method = st.selectbox(
+                                "Payment Method for Additional Payment",
+                                options=PAYMENT_METHODS,
+                                disabled=additional_payment == 0,
+                            )
+
+                            reason = st.selectbox(
+                                "Reason for Exchange",
+                                options=[
+                                    "Size issue",
+                                    "Color issue",
+                                    "Defective product",
+                                    "Wrong item",
+                                    "Customer preference",
+                                    "Other",
+                                ],
+                            )
+
+                            notes = st.text_area(
+                                "Additional Notes (optional)",
+                                max_chars=2000,
+                            )
+
+                            st.caption(
+                                "The payment method is stored for reference. "
+                                "The application does not itself collect "
+                                "payments or issue actual refunds."
+                            )
+
+                            submitted = st.form_submit_button(
+                                "Complete Exchange",
+                                type="primary",
+                                use_container_width=True,
+                            )
+
+                            if submitted:
+
+                                if quantity < 1:
+
+                                    st.error(
+                                        "Select a valid exchange quantity."
                                     )
 
-                                    st.write(
-                                        "**Payment Method:** "
-                                        f"{result['payment_method']}"
-                                    )
+                                elif (
+                                    original_item["variant_id"]
+                                    == replacement_variant_id
+                                ):
 
-                                    st.metric(
-                                        "Additional Payment (₹)",
-                                        (
-                                            "₹"
-                                            f"{float(result['additional_payment']):,.2f}"
-                                        ),
+                                    st.error(
+                                        "Choose a different product variant "
+                                        "for the replacement."
                                     )
-
-                                    st.metric(
-                                        "Refund Amount (₹)",
-                                        (
-                                            "₹"
-                                            f"{float(result['refund_amount']):,.2f}"
-                                        ),
-                                    )
-
-                                    st.rerun()
 
                                 else:
-                                    st.error(
-                                        result.get(
-                                            "error",
-                                            "Could not process "
-                                            "the exchange.",
-                                        )
+
+                                    result = process_exchange(
+                                        business_id=BUSINESS_ID,
+                                        sale_id=selected_sale_id,
+                                        original_sale_item_id=original_item_id,
+                                        replacement_variant_id=replacement_variant_id,
+                                        quantity=int(quantity),
+                                        reason=reason,
+                                        notes=notes,
+                                        payment_method=payment_method,
                                     )
 
-    except SQLAlchemyError:
-        st.error(
-            "Could not load exchange data. "
-            "Check the application terminal for details."
-        )
+                                    if result.get("success"):
+
+                                        st.success(
+                                            "Exchange completed successfully! "
+                                            f"Exchange Number: "
+                                            f"{result['exchange_number']}"
+                                        )
+
+                                        st.write(
+                                            "**Payment Method:** "
+                                            f"{result['payment_method']}"
+                                        )
+
+                                        st.metric(
+                                            "Additional Payment (₹)",
+                                            (
+                                                "₹"
+                                                f"{float(result['additional_payment']):,.2f}"
+                                            ),
+                                        )
+
+                                        st.metric(
+                                            "Refund Amount (₹)",
+                                            (
+                                                "₹"
+                                                f"{float(result['refund_amount']):,.2f}"
+                                            ),
+                                        )
+
+                                        st.rerun()
+
+                                    else:
+
+                                        st.error(
+                                            result.get(
+                                                "error",
+                                                "Could not process the exchange.",
+                                            )
+                                        )
+
+        except SQLAlchemyError as error:
+
+            st.error(
+                "Could not load exchange data. "
+                "Check the application terminal for details."
+            )
+
+            with st.expander("Technical details"):
+                st.code(str(error))
 
 
-# ---------------------------------------------------------
+# --------------------------------------------------
 # EXCHANGE HISTORY
-# ---------------------------------------------------------
+# --------------------------------------------------
 
 with tab_history:
+
     st.subheader("Exchange History")
 
     try:
+
         history = load_exchange_history()
 
         if not history:
+
             st.info(
                 "No exchanges have been recorded yet."
             )
 
         else:
+
             history_df = pd.DataFrame(history)
 
             st.dataframe(
@@ -644,9 +825,12 @@ with tab_history:
                 mime="text/csv",
             )
 
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+
         st.error(
             "Unable to load exchange history. "
             "Check the application terminal for details."
         )
 
+        with st.expander("Technical details"):
+            st.code(str(error))

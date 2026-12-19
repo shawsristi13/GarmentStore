@@ -1,10 +1,10 @@
-
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.db import SessionLocal
+from database.tenant import business_session
 from database.models import (
     Sale,
     SaleItem,
@@ -28,6 +28,7 @@ ALLOWED_PAYMENT_METHODS = {
 
 
 def process_exchange(
+    business_id,
     sale_id,
     original_sale_item_id,
     replacement_variant_id,
@@ -37,49 +38,81 @@ def process_exchange(
     payment_method="Cash",
 ):
     """
-    Exchange an item from an original sale for another product variant.
+    Process a garment exchange within one business.
 
-    Price difference:
-        Positive -> customer pays extra.
-        Negative -> customer receives a refund.
-        Zero     -> no price difference.
+    Returned garment stock is increased.
+    Replacement garment stock is decreased.
 
-    The returned item is restocked and the replacement item is deducted
-    from inventory within the same database transaction.
-
-    The selected payment method is stored in the exchanges table.
-    This function records the payment details but does not actually
-    collect additional payments or issue refunds.
+    All database changes happen in one tenant-aware transaction.
     """
 
-    if payment_method not in ALLOWED_PAYMENT_METHODS:
-        return {
-            "success": False,
-            "error": (
-                "Invalid payment method. Choose Cash, UPI, Card, "
-                "Bank Transfer, or Other."
-            ),
-        }
-
-    session = SessionLocal()
+    # ------------------------------------------
+    # VALIDATE INPUT
+    # ------------------------------------------
 
     try:
+        business_id = UUID(str(business_id))
         sale_id = int(sale_id)
         original_sale_item_id = int(original_sale_item_id)
         replacement_variant_id = int(replacement_variant_id)
         quantity = int(quantity)
 
-        if quantity <= 0:
-            raise ValueError(
-                "Exchange quantity must be greater than zero."
-            )
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return {
+            "success": False,
+            "error": "Invalid exchange information.",
+        }
 
-        with session.begin():
+    if sale_id <= 0 or original_sale_item_id <= 0:
+        return {
+            "success": False,
+            "error": "Invalid original sale or sale item.",
+        }
 
-            # Lock the original sale.
+    if replacement_variant_id <= 0:
+        return {
+            "success": False,
+            "error": "Invalid replacement product.",
+        }
+
+    if quantity <= 0:
+        return {
+            "success": False,
+            "error": "Exchange quantity must be greater than zero.",
+        }
+
+    if payment_method not in ALLOWED_PAYMENT_METHODS:
+        return {
+            "success": False,
+            "error": "Invalid payment method.",
+        }
+
+    if reason and len(reason) > 255:
+        return {
+            "success": False,
+            "error": "Exchange reason is too long.",
+        }
+
+    if notes and len(notes) > 2000:
+        return {
+            "success": False,
+            "error": "Exchange notes are too long.",
+        }
+
+    try:
+
+        with business_session(business_id) as session:
+
+            # ------------------------------------------
+            # 1. LOCK AND RETRIEVE ORIGINAL SALE
+            # ------------------------------------------
+
             sale = session.execute(
                 select(Sale)
-                .where(Sale.id == sale_id)
+                .where(
+                    Sale.id == sale_id,
+                    Sale.business_id == business_id,
+                )
                 .with_for_update()
             ).scalar_one_or_none()
 
@@ -88,23 +121,29 @@ def process_exchange(
                     "The original sale was not found."
                 )
 
-            # Lock the original sale item.
+            # ------------------------------------------
+            # 2. LOCK ORIGINAL SALE ITEM
+            # ------------------------------------------
+
             original_item = session.execute(
                 select(SaleItem)
                 .where(
                     SaleItem.id == original_sale_item_id,
                     SaleItem.sale_id == sale_id,
+                    SaleItem.business_id == business_id,
                 )
                 .with_for_update()
             ).scalar_one_or_none()
 
             if original_item is None:
                 raise ValueError(
-                    "The selected original item does not belong "
-                    "to this sale."
+                    "The selected item does not belong to this sale."
                 )
 
-            # Calculate how many units have already been returned.
+            # ------------------------------------------
+            # 3. CALCULATE PREVIOUSLY RETURNED QUANTITY
+            # ------------------------------------------
+
             returned_quantity = session.execute(
                 select(
                     func.coalesce(
@@ -114,16 +153,27 @@ def process_exchange(
                 )
                 .join(
                     SalesReturn,
-                    SalesReturn.id == SalesReturnItem.return_id,
+                    (
+                        (SalesReturn.id == SalesReturnItem.return_id)
+                        & (
+                            SalesReturn.business_id
+                            == SalesReturnItem.business_id
+                        )
+                    ),
                 )
                 .where(
                     SalesReturn.sale_id == sale_id,
+                    SalesReturn.business_id == business_id,
+                    SalesReturnItem.business_id == business_id,
                     SalesReturnItem.sale_item_id
                     == original_sale_item_id,
                 )
             ).scalar_one()
 
-            # Calculate how many units have already been exchanged.
+            # ------------------------------------------
+            # 4. CALCULATE PREVIOUSLY EXCHANGED QUANTITY
+            # ------------------------------------------
+
             exchanged_quantity = session.execute(
                 select(
                     func.coalesce(
@@ -133,17 +183,25 @@ def process_exchange(
                 )
                 .join(
                     Exchange,
-                    Exchange.id == ExchangeItem.exchange_id,
+                    (
+                        (Exchange.id == ExchangeItem.exchange_id)
+                        & (
+                            Exchange.business_id
+                            == ExchangeItem.business_id
+                        )
+                    ),
                 )
                 .where(
                     Exchange.sale_id == sale_id,
+                    Exchange.business_id == business_id,
+                    ExchangeItem.business_id == business_id,
                     ExchangeItem.original_sale_item_id
                     == original_sale_item_id,
                 )
             ).scalar_one()
 
             remaining_quantity = (
-                original_item.quantity
+                int(original_item.quantity)
                 - int(returned_quantity or 0)
                 - int(exchanged_quantity or 0)
             )
@@ -159,22 +217,34 @@ def process_exchange(
                     "eligible for exchange."
                 )
 
-            # Lock the replacement variant and its product.
+            # ------------------------------------------
+            # 5. LOCK REPLACEMENT VARIANT
+            # ------------------------------------------
+
             replacement_row = session.execute(
                 select(ProductVariant, Product)
                 .join(
                     Product,
-                    Product.id == ProductVariant.product_id,
+                    (
+                        (Product.id == ProductVariant.product_id)
+                        & (
+                            Product.business_id
+                            == ProductVariant.business_id
+                        )
+                    ),
                 )
                 .where(
-                    ProductVariant.id == replacement_variant_id
+                    ProductVariant.id == replacement_variant_id,
+                    ProductVariant.business_id == business_id,
+                    Product.business_id == business_id,
                 )
                 .with_for_update(of=ProductVariant)
             ).first()
 
             if replacement_row is None:
                 raise ValueError(
-                    "The replacement product was not found."
+                    "The replacement product was not found "
+                    "in this business."
                 )
 
             replacement_variant, replacement_product = replacement_row
@@ -187,7 +257,10 @@ def process_exchange(
                     "The replacement product is inactive."
                 )
 
-            # Check replacement stock.
+            # ------------------------------------------
+            # 6. CHECK REPLACEMENT STOCK
+            # ------------------------------------------
+
             replacement_stock = (
                 replacement_variant.stock_quantity
                 if replacement_variant.stock_quantity is not None
@@ -203,7 +276,41 @@ def process_exchange(
                     f"requested: {quantity}."
                 )
 
-            # Calculate the price difference using Decimal.
+            # ------------------------------------------
+            # 7. LOCK ORIGINAL VARIANT
+            # ------------------------------------------
+
+            original_variant = session.execute(
+                select(ProductVariant)
+                .where(
+                    ProductVariant.id == original_item.variant_id,
+                    ProductVariant.business_id == business_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if original_variant is None:
+                raise ValueError(
+                    "The original product variant could not be found."
+                )
+
+            if original_variant.id == replacement_variant.id:
+                raise ValueError(
+                    "Choose a different variant for the replacement."
+                )
+
+            original_stock = (
+                original_variant.stock_quantity
+                if original_variant.stock_quantity is not None
+                else original_variant.quantity
+            )
+
+            original_stock = int(original_stock or 0)
+
+            # ------------------------------------------
+            # 8. CALCULATE PRICE DIFFERENCE
+            # ------------------------------------------
+
             original_price = Decimal(
                 str(original_item.selling_price or 0)
             )
@@ -211,6 +318,16 @@ def process_exchange(
             replacement_price = Decimal(
                 str(replacement_variant.selling_price or 0)
             )
+
+            if (
+                not original_price.is_finite()
+                or not replacement_price.is_finite()
+                or original_price < 0
+                or replacement_price < 0
+            ):
+                raise ValueError(
+                    "Product prices must be valid and non-negative."
+                )
 
             original_value = original_price * quantity
             replacement_value = replacement_price * quantity
@@ -227,34 +344,12 @@ def process_exchange(
                 Decimal("0.00"),
             )
 
-            # Lock the original variant.
-            # Reuse the replacement variant if both IDs are identical.
-            if original_item.variant_id == replacement_variant.id:
-                original_variant = replacement_variant
-            else:
-                original_variant = session.execute(
-                    select(ProductVariant)
-                    .where(
-                        ProductVariant.id == original_item.variant_id
-                    )
-                    .with_for_update()
-                ).scalar_one()
+            # ------------------------------------------
+            # 9. CREATE EXCHANGE RECORD
+            # ------------------------------------------
 
-            original_stock = (
-                original_variant.stock_quantity
-                if original_variant.stock_quantity is not None
-                else original_variant.quantity
-            )
-
-            original_stock = int(original_stock or 0)
-
-            # Same-variant exchanges do not change inventory.
-            if original_variant.id == replacement_variant.id:
-                additional_payment = Decimal("0.00")
-                refund_amount = Decimal("0.00")
-
-            # Create the exchange record.
             exchange = Exchange(
+                business_id=business_id,
                 exchange_number="PENDING",
                 sale_id=sale_id,
                 customer_name=sale.customer_name,
@@ -272,9 +367,13 @@ def process_exchange(
                 f"EXC-{exchange.id:08d}"
             )
 
-            # Record the original and replacement items.
+            # ------------------------------------------
+            # 10. CREATE EXCHANGE ITEM
+            # ------------------------------------------
+
             session.add(
                 ExchangeItem(
+                    business_id=business_id,
                     exchange_id=exchange.id,
                     original_sale_item_id=original_sale_item_id,
                     replacement_variant_id=replacement_variant_id,
@@ -284,53 +383,56 @@ def process_exchange(
                 )
             )
 
-            # Update stock and record inventory movements.
-            if original_variant.id != replacement_variant.id:
+            # ------------------------------------------
+            # 11. UPDATE INVENTORY
+            # ------------------------------------------
 
-                original_new_stock = original_stock + quantity
+            original_new_stock = original_stock + quantity
+            replacement_new_stock = replacement_stock - quantity
 
-                replacement_new_stock = (
-                    replacement_stock - quantity
+            original_variant.quantity = original_new_stock
+            original_variant.stock_quantity = original_new_stock
+
+            replacement_variant.quantity = replacement_new_stock
+            replacement_variant.stock_quantity = replacement_new_stock
+
+            # ------------------------------------------
+            # 12. RECORD RETURNED STOCK MOVEMENT
+            # ------------------------------------------
+
+            session.add(
+                InventoryMovement(
+                    business_id=business_id,
+                    variant_id=original_variant.id,
+                    movement_type="EXCHANGE_IN",
+                    previous_stock=original_stock,
+                    change_quantity=quantity,
+                    new_stock=original_new_stock,
+                    reason=(
+                        f"Exchange {exchange.exchange_number}: "
+                        "returned item"
+                    ),
                 )
+            )
 
-                # Keep both stock columns synchronized.
-                original_variant.quantity = original_new_stock
-                original_variant.stock_quantity = original_new_stock
+            # ------------------------------------------
+            # 13. RECORD REPLACEMENT STOCK MOVEMENT
+            # ------------------------------------------
 
-                replacement_variant.quantity = replacement_new_stock
-                replacement_variant.stock_quantity = (
-                    replacement_new_stock
+            session.add(
+                InventoryMovement(
+                    business_id=business_id,
+                    variant_id=replacement_variant.id,
+                    movement_type="EXCHANGE_OUT",
+                    previous_stock=replacement_stock,
+                    change_quantity=-quantity,
+                    new_stock=replacement_new_stock,
+                    reason=(
+                        f"Exchange {exchange.exchange_number}: "
+                        "replacement item"
+                    ),
                 )
-
-                # Record returned stock.
-                session.add(
-                    InventoryMovement(
-                        variant_id=original_variant.id,
-                        movement_type="EXCHANGE_IN",
-                        previous_stock=original_stock,
-                        change_quantity=quantity,
-                        new_stock=original_new_stock,
-                        reason=(
-                            f"Exchange {exchange.exchange_number}: "
-                            "returned item"
-                        ),
-                    )
-                )
-
-                # Record replacement stock deduction.
-                session.add(
-                    InventoryMovement(
-                        variant_id=replacement_variant.id,
-                        movement_type="EXCHANGE_OUT",
-                        previous_stock=replacement_stock,
-                        change_quantity=-quantity,
-                        new_stock=replacement_new_stock,
-                        reason=(
-                            f"Exchange {exchange.exchange_number}: "
-                            "replacement item"
-                        ),
-                    )
-                )
+            )
 
             session.flush()
 
@@ -347,10 +449,10 @@ def process_exchange(
                 "payment_method": payment_method,
             }
 
+        # Transaction commits automatically on successful exit.
         return result
 
     except ValueError as exc:
-        session.rollback()
 
         return {
             "success": False,
@@ -362,24 +464,18 @@ def process_exchange(
         TypeError,
         OverflowError,
     ) as exc:
-        session.rollback()
 
         return {
             "success": False,
             "error": f"Invalid exchange information: {exc}",
         }
 
-    except SQLAlchemyError as exc:
-        session.rollback()
+    except SQLAlchemyError:
 
         return {
             "success": False,
             "error": (
-                "Database error while processing exchange: "
-                f"{exc}"
+                "A database error occurred while processing "
+                "the exchange. Check the application terminal."
             ),
         }
-
-    finally:
-        session.close()
-

@@ -1,6 +1,6 @@
-
 import pandas as pd
 import streamlit as st
+
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -12,16 +12,51 @@ from services.expenses import (
     delete_expense,
 )
 
+from services.page_guard import require_page_context
+
+
 st.set_page_config(
-    page_title="Expenses | Garment Store",
+    page_title="Expenses | VYNTORA",
     page_icon="💰",
     layout="wide",
 )
 
-st.title("💰 Expense Management")
-st.caption("Record, track, edit, and review your store expenses.")
 
-PAYMENT_METHODS = ["Cash", "UPI", "Card", "Bank Transfer", "Other"]
+# ---------------------------------------------------------
+# AUTHENTICATION AND BUSINESS CONTEXT
+# ---------------------------------------------------------
+
+context = require_page_context()
+
+user = context.user
+business = context.business
+role = context.role
+
+BUSINESS_ID = str(business.id)
+
+CAN_MANAGE_EXPENSES = role in ("owner", "manager")
+
+
+st.title("💰 Expense Management")
+
+st.caption(
+    "Record, track, edit, and review your business expenses."
+)
+
+if not CAN_MANAGE_EXPENSES:
+    st.info(
+        "You have read-only access to expenses. "
+        "Contact your business owner or manager to modify records."
+    )
+
+
+PAYMENT_METHODS = [
+    "Cash",
+    "UPI",
+    "Card",
+    "Bank Transfer",
+    "Other",
+]
 
 DEFAULT_CATEGORIES = [
     "Rent",
@@ -40,121 +75,186 @@ def money(value):
     return f"₹{float(value or 0):,.2f}"
 
 
-# -------------------- SUMMARY --------------------
+def calculate_total(rows):
+    return sum(
+        (
+            Decimal(str(row["amount"]))
+            for row in rows
+        ),
+        Decimal("0.00"),
+    )
+
+
+# ---------------------------------------------------------
+# LOAD EXPENSES
+# ---------------------------------------------------------
 
 try:
-    all_expenses = get_expenses()
-except Exception as error:
-    st.error(f"Unable to load expenses: {error}")
+    all_expenses = get_expenses(
+        business_id=BUSINESS_ID
+    )
+
+except Exception:
+    st.error(
+        "Unable to load expenses. "
+        "Check the application terminal for details."
+    )
     st.stop()
 
-total_expenses = sum(
-    (Decimal(str(row["amount"])) for row in all_expenses),
-    Decimal("0.00"),
-)
+
+# ---------------------------------------------------------
+# SUMMARY
+# ---------------------------------------------------------
+
+total_expenses = calculate_total(all_expenses)
 
 col1, col2 = st.columns(2)
 
 with col1:
-    st.metric("Total Recorded Expenses", money(total_expenses))
+    st.metric(
+        "Total Recorded Expenses",
+        money(total_expenses),
+    )
 
 with col2:
-    st.metric("Number of Expenses", len(all_expenses))
+    st.metric(
+        "Number of Expenses",
+        len(all_expenses),
+    )
 
 st.divider()
 
 
-# -------------------- TABS --------------------
+# ---------------------------------------------------------
+# TABS
+# ---------------------------------------------------------
 
 add_tab, history_tab, manage_tab = st.tabs(
-    ["➕ Add Expense", "📋 Expense History", "✏️ Edit / Delete"]
+    [
+        "➕ Add Expense",
+        "📋 Expense History",
+        "✏️ Edit / Delete",
+    ]
 )
 
 
-# -------------------- ADD EXPENSE --------------------
+# ---------------------------------------------------------
+# ADD EXPENSE
+# ---------------------------------------------------------
 
 with add_tab:
+
     st.subheader("Record a New Expense")
 
-    with st.form("add_expense_form", clear_on_submit=True):
-        expense_date = st.date_input(
-            "Expense Date",
-            value=date.today(),
+    if not CAN_MANAGE_EXPENSES:
+        st.info(
+            "Only owners and managers can add expenses."
         )
 
-        category_choice = st.selectbox(
-            "Expense Category",
-            DEFAULT_CATEGORIES,
-        )
+    else:
 
-        custom_category = ""
-        if category_choice == "Other":
-            custom_category = st.text_input(
-                "Enter Category",
-                placeholder="e.g. Insurance",
+        with st.form(
+            "add_expense_form",
+            clear_on_submit=True,
+        ):
+
+            expense_date = st.date_input(
+                "Expense Date",
+                value=date.today(),
             )
 
-        description = st.text_input(
-            "Description",
-            placeholder="e.g. September shop electricity bill",
-        )
-
-        amount = st.number_input(
-            "Amount (₹)",
-            min_value=0.01,
-            value=100.00,
-            step=50.00,
-            format="%.2f",
-        )
-
-        payment_method = st.selectbox(
-            "Payment Method",
-            PAYMENT_METHODS,
-        )
-
-        notes = st.text_area("Additional Notes")
-
-        submitted = st.form_submit_button(
-            "Save Expense",
-            type="primary",
-            use_container_width=True,
-        )
-
-        if submitted:
-            final_category = (
-                custom_category.strip()
-                if category_choice == "Other"
-                else category_choice
+            category_choice = st.selectbox(
+                "Expense Category",
+                DEFAULT_CATEGORIES,
             )
 
-            if not final_category:
-                st.error("Please enter an expense category.")
-            else:
-                try:
-                    expense_id = add_expense(
-                        category=final_category,
-                        amount=amount,
-                        description=description,
-                        expense_date=datetime.combine(
-                            expense_date,
-                            time.min,
-                        ),
-                        payment_method=payment_method,
-                        notes=notes,
+            custom_category = ""
+
+            if category_choice == "Other":
+                custom_category = st.text_input(
+                    "Enter Category",
+                    placeholder="e.g. Insurance",
+                    max_chars=100,
+                )
+
+            description = st.text_input(
+                "Description",
+                placeholder="e.g. September shop electricity bill",
+                max_chars=500,
+            )
+
+            amount = st.number_input(
+                "Amount (₹)",
+                min_value=0.01,
+                value=100.00,
+                step=50.00,
+                format="%.2f",
+            )
+
+            payment_method = st.selectbox(
+                "Payment Method",
+                PAYMENT_METHODS,
+            )
+
+            notes = st.text_area(
+                "Additional Notes",
+                max_chars=2000,
+            )
+
+            submitted = st.form_submit_button(
+                "Save Expense",
+                type="primary",
+                use_container_width=True,
+            )
+
+            if submitted:
+
+                final_category = (
+                    custom_category.strip()
+                    if category_choice == "Other"
+                    else category_choice
+                )
+
+                if not final_category:
+                    st.error(
+                        "Please enter an expense category."
                     )
 
-                    st.success(
-                        f"Expense saved successfully! Record ID: {expense_id}"
-                    )
-                    st.rerun()
+                else:
+                    try:
+                        expense_id = add_expense(
+                            business_id=BUSINESS_ID,
+                            category=final_category,
+                            amount=amount,
+                            description=description,
+                            expense_date=datetime.combine(
+                                expense_date,
+                                time.min,
+                            ),
+                            payment_method=payment_method,
+                            notes=notes,
+                        )
 
-                except Exception as error:
-                    st.error(f"Unable to save expense: {error}")
+                        st.success(
+                            "Expense saved successfully! "
+                            f"Record ID: {expense_id}"
+                        )
+
+                        st.rerun()
+
+                    except Exception:
+                        st.error(
+                            "Unable to save expense. "
+                            "Check the application terminal."
+                        )
 
 
-# -------------------- EXPENSE HISTORY --------------------
+# ---------------------------------------------------------
+# EXPENSE HISTORY
+# ---------------------------------------------------------
 
 with history_tab:
+
     st.subheader("Expense History")
 
     filter1, filter2 = st.columns(2)
@@ -167,7 +267,11 @@ with history_tab:
         )
 
     with filter2:
-        categories = get_expense_categories()
+
+        categories = get_expense_categories(
+            business_id=BUSINESS_ID
+        )
+
         category_options = ["All"] + categories
 
         selected_category = st.selectbox(
@@ -193,37 +297,57 @@ with history_tab:
         )
 
     if start_date and end_date and start_date > end_date:
-        st.error("The start date cannot be after the end date.")
-        filtered_expenses = []
-    else:
-        filtered_expenses = get_expenses(
-            search=search_text,
-            category=selected_category,
-            start_date=(
-                datetime.combine(start_date, time.min)
-                if start_date
-                else None
-            ),
-            end_date=(
-                datetime.combine(
-                    end_date + timedelta(days=1),
-                    time.min,
-                )
-                if end_date
-                else None
-            ),
+
+        st.error(
+            "The start date cannot be after the end date."
         )
 
-    st.write(f"Matching records: **{len(filtered_expenses)}**")
+        filtered_expenses = []
+
+    else:
+
+        try:
+            filtered_expenses = get_expenses(
+                business_id=BUSINESS_ID,
+                search=search_text,
+                category=selected_category,
+                start_date=(
+                    datetime.combine(start_date, time.min)
+                    if start_date
+                    else None
+                ),
+                end_date=(
+                    datetime.combine(
+                        end_date + timedelta(days=1),
+                        time.min,
+                    )
+                    if end_date
+                    else None
+                ),
+            )
+
+        except Exception:
+            st.error(
+                "Unable to load filtered expenses."
+            )
+            filtered_expenses = []
+
+    st.write(
+        f"Matching records: **{len(filtered_expenses)}**"
+    )
 
     if filtered_expenses:
+
         display_rows = []
 
         for row in filtered_expenses:
+
             display_rows.append(
                 {
                     "ID": row["id"],
-                    "Date": row["expense_date"].strftime("%d-%m-%Y"),
+                    "Date": row["expense_date"].strftime(
+                        "%d-%m-%Y"
+                    ),
                     "Category": row["category"],
                     "Description": row["description"] or "",
                     "Amount (₹)": float(row["amount"]),
@@ -242,34 +366,49 @@ with history_tab:
 
         st.download_button(
             "⬇️ Download CSV",
-            data=df.to_csv(index=False).encode("utf-8-sig"),
-            file_name=f"expenses_{date.today().isoformat()}.csv",
+            data=df.to_csv(
+                index=False
+            ).encode("utf-8-sig"),
+            file_name=(
+                f"expenses_{date.today().isoformat()}.csv"
+            ),
             mime="text/csv",
             use_container_width=True,
         )
 
         st.info(
             "Filtered total: "
-            + money(
-                sum(
-                    (Decimal(str(row["amount"])) for row in filtered_expenses),
-                    Decimal("0.00"),
-                )
-            )
+            + money(calculate_total(filtered_expenses))
         )
 
     else:
-        st.info("No expenses match the selected filters.")
+        st.info(
+            "No expenses match the selected filters."
+        )
 
 
-# -------------------- EDIT / DELETE --------------------
+# ---------------------------------------------------------
+# EDIT / DELETE
+# ---------------------------------------------------------
 
 with manage_tab:
+
     st.subheader("Manage Existing Expenses")
 
-    if not all_expenses:
-        st.info("No expenses have been recorded yet.")
+    if not CAN_MANAGE_EXPENSES:
+
+        st.info(
+            "Only owners and managers can edit or delete expenses."
+        )
+
+    elif not all_expenses:
+
+        st.info(
+            "No expenses have been recorded yet."
+        )
+
     else:
+
         expense_options = {
             (
                 f"#{row['id']} | {row['category']} | "
@@ -289,6 +428,7 @@ with manage_tab:
         st.write("### Edit Expense")
 
         with st.form("edit_expense_form"):
+
             edit_date = st.date_input(
                 "Expense Date",
                 value=selected_expense["expense_date"].date(),
@@ -299,12 +439,14 @@ with manage_tab:
                 "Category",
                 value=selected_expense["category"],
                 key="edit_category",
+                max_chars=100,
             )
 
             edit_description = st.text_input(
                 "Description",
                 value=selected_expense["description"] or "",
                 key="edit_description",
+                max_chars=500,
             )
 
             edit_amount = st.number_input(
@@ -333,6 +475,7 @@ with manage_tab:
                 "Notes",
                 value=selected_expense["notes"] or "",
                 key="edit_notes",
+                max_chars=2000,
             )
 
             update_clicked = st.form_submit_button(
@@ -342,11 +485,18 @@ with manage_tab:
             )
 
             if update_clicked:
+
                 if not edit_category.strip():
-                    st.error("Category is required.")
+
+                    st.error(
+                        "Category is required."
+                    )
+
                 else:
+
                     try:
                         update_expense(
+                            business_id=BUSINESS_ID,
                             expense_id=selected_expense["id"],
                             category=edit_category,
                             amount=edit_amount,
@@ -359,13 +509,20 @@ with manage_tab:
                             notes=edit_notes,
                         )
 
-                        st.success("Expense updated successfully.")
+                        st.success(
+                            "Expense updated successfully."
+                        )
+
                         st.rerun()
 
-                    except Exception as error:
-                        st.error(f"Unable to update expense: {error}")
+                    except Exception:
+                        st.error(
+                            "Unable to update expense. "
+                            "Check the application terminal."
+                        )
 
         st.divider()
+
         st.write("### Delete Expense")
 
         st.warning(
@@ -374,7 +531,10 @@ with manage_tab:
         )
 
         confirm_delete = st.checkbox(
-            f"I confirm that I want to delete expense #{selected_expense['id']}.",
+            (
+                "I confirm that I want to delete "
+                f"expense #{selected_expense['id']}."
+            ),
             key=f"confirm_delete_{selected_expense['id']}",
         )
 
@@ -384,11 +544,21 @@ with manage_tab:
             type="secondary",
             use_container_width=True,
         ):
+
             try:
-                delete_expense(selected_expense["id"])
-                st.success("Expense deleted successfully.")
+                delete_expense(
+                    business_id=BUSINESS_ID,
+                    expense_id=selected_expense["id"],
+                )
+
+                st.success(
+                    "Expense deleted successfully."
+                )
+
                 st.rerun()
 
-            except Exception as error:
-                st.error(f"Unable to delete expense: {error}")
-
+            except Exception:
+                st.error(
+                    "Unable to delete expense. "
+                    "Check the application terminal."
+                )

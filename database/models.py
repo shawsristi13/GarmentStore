@@ -3,7 +3,6 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -16,11 +15,21 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from sqlalchemy.orm import (
+    Mapped,
+    foreign,
+    mapped_column,
+    relationship,
+)
 
 from database.db import Base
+
+# Register identity and business models in shared metadata.
+import database.identity_models  # noqa: F401
 
 
 # ============================================================
@@ -30,8 +39,6 @@ from database.db import Base
 class TenantScoped:
     """
     Adds business ownership to every tenant-scoped table.
-
-    Every business record must belong to a business.
     """
 
     business_id: Mapped[UUID] = mapped_column(
@@ -50,6 +57,7 @@ class TenantScoped:
 # ============================================================
 
 class Product(TenantScoped, Base):
+
     __tablename__ = "products"
 
     __table_args__ = (
@@ -61,7 +69,7 @@ class Product(TenantScoped, Base):
     )
 
     id: Mapped[int] = mapped_column(
-        BigInteger,
+        Integer,
         primary_key=True,
     )
 
@@ -87,21 +95,6 @@ class Product(TenantScoped, Base):
         nullable=True,
     )
 
-    product_code: Mapped[str | None] = mapped_column(
-        String(50),
-        nullable=True,
-    )
-
-    purchase_price: Mapped[Decimal | None] = mapped_column(
-        Numeric(12, 2),
-        nullable=True,
-    )
-
-    selling_price: Mapped[Decimal | None] = mapped_column(
-        Numeric(12, 2),
-        nullable=True,
-    )
-
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -115,11 +108,6 @@ class Product(TenantScoped, Base):
         server_default=func.now(),
     )
 
-    updated_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=False),
-        nullable=True,
-    )
-
     variants: Mapped[list["ProductVariant"]] = relationship(
         back_populates="product",
     )
@@ -130,9 +118,11 @@ class Product(TenantScoped, Base):
 # ============================================================
 
 class ProductVariant(TenantScoped, Base):
+
     __tablename__ = "product_variants"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -183,12 +173,12 @@ class ProductVariant(TenantScoped, Base):
     )
 
     id: Mapped[int] = mapped_column(
-        BigInteger,
+        Integer,
         primary_key=True,
     )
 
     product_id: Mapped[int] = mapped_column(
-        BigInteger,
+        Integer,
         nullable=False,
         index=True,
     )
@@ -252,11 +242,6 @@ class ProductVariant(TenantScoped, Base):
         server_default=func.now(),
     )
 
-    updated_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=False),
-        nullable=True,
-    )
-
     product: Mapped["Product"] = relationship(
         back_populates="variants",
     )
@@ -267,6 +252,7 @@ class ProductVariant(TenantScoped, Base):
 # ============================================================
 
 class InventoryMovement(TenantScoped, Base):
+
     __tablename__ = "inventory_movements"
 
     __table_args__ = (
@@ -327,6 +313,7 @@ class InventoryMovement(TenantScoped, Base):
 # ============================================================
 
 class Supplier(TenantScoped, Base):
+
     __tablename__ = "suppliers"
 
     __table_args__ = (
@@ -393,9 +380,11 @@ class Supplier(TenantScoped, Base):
 # ============================================================
 
 class Purchase(TenantScoped, Base):
+
     __tablename__ = "purchases"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -464,9 +453,11 @@ class Purchase(TenantScoped, Base):
 # ============================================================
 
 class PurchaseItem(TenantScoped, Base):
+
     __tablename__ = "purchase_items"
 
     __table_args__ = (
+
         ForeignKeyConstraint(
             ["business_id", "purchase_id"],
             ["purchases.business_id", "purchases.id"],
@@ -522,6 +513,11 @@ class PurchaseItem(TenantScoped, Base):
 
     variant: Mapped["ProductVariant"] = relationship(
         "ProductVariant",
+        primaryjoin=lambda: and_(
+            PurchaseItem.business_id == ProductVariant.business_id,
+            foreign(PurchaseItem.variant_id) == ProductVariant.id,
+        ),
+        foreign_keys=lambda: [PurchaseItem.variant_id],
     )
 
 
@@ -530,9 +526,11 @@ class PurchaseItem(TenantScoped, Base):
 # ============================================================
 
 class Sale(TenantScoped, Base):
+
     __tablename__ = "sales"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -625,9 +623,11 @@ class Sale(TenantScoped, Base):
 # ============================================================
 
 class SaleItem(TenantScoped, Base):
+
     __tablename__ = "sale_items"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -689,6 +689,11 @@ class SaleItem(TenantScoped, Base):
 
     variant: Mapped["ProductVariant"] = relationship(
         "ProductVariant",
+        primaryjoin=lambda: and_(
+            SaleItem.business_id == ProductVariant.business_id,
+            foreign(SaleItem.variant_id) == ProductVariant.id,
+        ),
+        foreign_keys=lambda: [SaleItem.variant_id],
     )
 
 
@@ -697,9 +702,11 @@ class SaleItem(TenantScoped, Base):
 # ============================================================
 
 class SalesReturn(TenantScoped, Base):
+
     __tablename__ = "sales_returns"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -775,9 +782,11 @@ class SalesReturn(TenantScoped, Base):
 # ============================================================
 
 class SalesReturnItem(TenantScoped, Base):
+
     __tablename__ = "sales_return_items"
 
     __table_args__ = (
+
         ForeignKeyConstraint(
             ["business_id", "return_id"],
             ["sales_returns.business_id", "sales_returns.id"],
@@ -835,9 +844,11 @@ class SalesReturnItem(TenantScoped, Base):
 # ============================================================
 
 class Exchange(TenantScoped, Base):
+
     __tablename__ = "exchanges"
 
     __table_args__ = (
+
         UniqueConstraint(
             "business_id",
             "id",
@@ -925,9 +936,11 @@ class Exchange(TenantScoped, Base):
 # ============================================================
 
 class ExchangeItem(TenantScoped, Base):
+
     __tablename__ = "exchange_items"
 
     __table_args__ = (
+
         ForeignKeyConstraint(
             ["business_id", "exchange_id"],
             ["exchanges.business_id", "exchanges.id"],

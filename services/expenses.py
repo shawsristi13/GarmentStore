@@ -1,17 +1,68 @@
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from sqlalchemy import text
 
-from database.db import engine
+from database.tenant import business_connection
+
+
+ALLOWED_PAYMENT_METHODS = {
+    "Cash",
+    "UPI",
+    "Card",
+    "Bank Transfer",
+    "Other",
+}
+
+
+def _validate_business_id(business_id):
+    try:
+        return UUID(str(business_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("A valid business context is required.")
+
+
+def _validate_expense(
+    category,
+    amount,
+    payment_method,
+    description="",
+    notes="",
+):
+    category = category.strip() if category else ""
+
+    if not category:
+        raise ValueError("Expense category is required.")
+
+    try:
+        amount = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Enter a valid expense amount.")
+
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError(
+            "Expense amount must be greater than zero."
+        )
+
+    if payment_method not in ALLOWED_PAYMENT_METHODS:
+        raise ValueError("Select a valid payment method.")
+
+    description = description.strip() if description else None
+    notes = notes.strip() if notes else None
+
+    return category, amount, description, notes
 
 
 def get_expenses(
+    business_id,
     search="",
     category="All",
     start_date=None,
     end_date=None,
 ):
-    """Fetch expenses with optional filters."""
+    """Fetch expenses belonging exclusively to one business."""
+
+    business_id = _validate_business_id(business_id)
 
     query = """
         SELECT
@@ -23,12 +74,14 @@ def get_expenses(
             payment_method,
             notes
         FROM public.expenses
-        WHERE 1 = 1
+        WHERE business_id = CAST(:business_id AS UUID)
     """
 
-    params = {}
+    params = {
+        "business_id": str(business_id),
+    }
 
-    if search.strip():
+    if search and search.strip():
         query += """
             AND (
                 category ILIKE :search
@@ -36,6 +89,7 @@ def get_expenses(
                 OR COALESCE(notes, '') ILIKE :search
             )
         """
+
         params["search"] = f"%{search.strip()}%"
 
     if category and category != "All":
@@ -52,7 +106,7 @@ def get_expenses(
 
     query += " ORDER BY expense_date DESC, id DESC"
 
-    with engine.connect() as connection:
+    with business_connection(business_id) as connection:
         rows = connection.execute(
             text(query),
             params,
@@ -61,22 +115,29 @@ def get_expenses(
     return [dict(row) for row in rows]
 
 
-def get_expense_categories():
-    """Return the distinct expense categories."""
+def get_expense_categories(business_id):
+    """Return categories used by the selected business."""
 
-    query = """
+    business_id = _validate_business_id(business_id)
+
+    query = text("""
         SELECT DISTINCT category
         FROM public.expenses
+        WHERE business_id = CAST(:business_id AS UUID)
         ORDER BY category
-    """
+    """)
 
-    with engine.connect() as connection:
-        rows = connection.execute(text(query)).scalars().all()
+    with business_connection(business_id) as connection:
+        rows = connection.execute(
+            query,
+            {"business_id": str(business_id)},
+        ).scalars().all()
 
     return list(rows)
 
 
 def add_expense(
+    business_id,
     category,
     amount,
     description="",
@@ -84,34 +145,26 @@ def add_expense(
     payment_method="Cash",
     notes="",
 ):
-    """Add a new expense."""
+    """Create an expense for a specific business."""
 
-    category = category.strip() if category else ""
+    business_id = _validate_business_id(business_id)
 
-    if not category:
-        raise ValueError("Expense category is required.")
-
-    try:
-        amount = Decimal(str(amount))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("Enter a valid expense amount.")
-
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("Expense amount must be greater than zero.")
-
-    allowed_methods = {
-        "Cash",
-        "UPI",
-        "Card",
-        "Bank Transfer",
-        "Other",
-    }
-
-    if payment_method not in allowed_methods:
-        raise ValueError("Select a valid payment method.")
+    (
+        category,
+        amount,
+        description,
+        notes,
+    ) = _validate_expense(
+        category,
+        amount,
+        payment_method,
+        description,
+        notes,
+    )
 
     query = text("""
         INSERT INTO public.expenses (
+            business_id,
             expense_date,
             category,
             description,
@@ -120,7 +173,11 @@ def add_expense(
             notes
         )
         VALUES (
-            COALESCE(CAST(:expense_date AS TIMESTAMPTZ), NOW()),
+            CAST(:business_id AS UUID),
+            COALESCE(
+                CAST(:expense_date AS TIMESTAMPTZ),
+                NOW()
+            ),
             :category,
             :description,
             :amount,
@@ -131,15 +188,16 @@ def add_expense(
     """)
 
     params = {
+        "business_id": str(business_id),
         "expense_date": expense_date,
         "category": category,
-        "description": description.strip() if description else None,
+        "description": description,
         "amount": amount,
         "payment_method": payment_method,
-        "notes": notes.strip() if notes else None,
+        "notes": notes,
     }
 
-    with engine.begin() as connection:
+    with business_connection(business_id) as connection:
         expense_id = connection.execute(
             query,
             params,
@@ -149,6 +207,7 @@ def add_expense(
 
 
 def update_expense(
+    business_id,
     expense_id,
     category,
     amount,
@@ -157,31 +216,22 @@ def update_expense(
     payment_method="Cash",
     notes="",
 ):
-    """Update an existing expense."""
+    """Update an expense belonging to a specific business."""
 
-    category = category.strip() if category else ""
+    business_id = _validate_business_id(business_id)
 
-    if not category:
-        raise ValueError("Expense category is required.")
-
-    try:
-        amount = Decimal(str(amount))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("Enter a valid expense amount.")
-
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("Expense amount must be greater than zero.")
-
-    allowed_methods = {
-        "Cash",
-        "UPI",
-        "Card",
-        "Bank Transfer",
-        "Other",
-    }
-
-    if payment_method not in allowed_methods:
-        raise ValueError("Select a valid payment method.")
+    (
+        category,
+        amount,
+        description,
+        notes,
+    ) = _validate_expense(
+        category,
+        amount,
+        payment_method,
+        description,
+        notes,
+    )
 
     query = text("""
         UPDATE public.expenses
@@ -195,21 +245,24 @@ def update_expense(
             amount = :amount,
             payment_method = :payment_method,
             notes = :notes
-        WHERE id = :expense_id
+        WHERE
+            id = :expense_id
+            AND business_id = CAST(:business_id AS UUID)
         RETURNING id
     """)
 
     params = {
+        "business_id": str(business_id),
         "expense_id": expense_id,
         "expense_date": expense_date,
         "category": category,
-        "description": description.strip() if description else None,
+        "description": description,
         "amount": amount,
         "payment_method": payment_method,
-        "notes": notes.strip() if notes else None,
+        "notes": notes,
     }
 
-    with engine.begin() as connection:
+    with business_connection(business_id) as connection:
         updated_id = connection.execute(
             query,
             params,
@@ -221,22 +274,29 @@ def update_expense(
     return updated_id
 
 
-def delete_expense(expense_id):
-    """Delete an expense by its ID."""
+def delete_expense(business_id, expense_id):
+    """Delete an expense belonging to a specific business."""
+
+    business_id = _validate_business_id(business_id)
 
     query = text("""
         DELETE FROM public.expenses
-        WHERE id = :expense_id
+        WHERE
+            id = :expense_id
+            AND business_id = CAST(:business_id AS UUID)
         RETURNING id
     """)
 
-    with engine.begin() as connection:
+    with business_connection(business_id) as connection:
         deleted_id = connection.execute(
             query,
-            {"expense_id": expense_id},
+            {
+                "business_id": str(business_id),
+                "expense_id": expense_id,
+            },
         ).scalar_one_or_none()
 
     if deleted_id is None:
         raise ValueError("Expense not found.")
 
-    return deleted_id
+    return deleted_ids

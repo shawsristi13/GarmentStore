@@ -1,8 +1,9 @@
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.db import SessionLocal
+from database.tenant import business_session
 from database.models import ProductVariant
 
 
@@ -10,13 +11,24 @@ class InventoryError(Exception):
     """Raised when an inventory operation cannot be completed."""
 
 
-def get_inventory():
-    """Return all active product variants with their current stock."""
+def _validate_business_id(business_id):
+    if not isinstance(business_id, UUID):
+        raise InventoryError("A valid business context is required.")
 
-    with SessionLocal() as session:
+
+def get_inventory(business_id):
+    """Return active inventory belonging to one business."""
+
+    _validate_business_id(business_id)
+
+    with business_session(business_id) as session:
+
         statement = (
             select(ProductVariant)
-            .where(ProductVariant.is_active.is_(True))
+            .where(
+                ProductVariant.business_id == business_id,
+                ProductVariant.is_active.is_(True),
+            )
             .order_by(ProductVariant.id.desc())
         )
 
@@ -39,12 +51,21 @@ def get_inventory():
         ]
 
 
-def adjust_stock(variant_id, adjustment_type, amount, reason):
+def adjust_stock(
+    business_id,
+    variant_id,
+    adjustment_type,
+    amount,
+    reason,
+):
     """
-    Adjust stock and save its movement record in the same transaction.
+    Adjust stock for a variant belonging to the specified business.
 
-    adjustment_type: ADD, REMOVE, or SET.
+    Stock changes and inventory movement records are committed
+    atomically in one tenant-aware transaction.
     """
+
+    _validate_business_id(business_id)
 
     if adjustment_type not in {"ADD", "REMOVE", "SET"}:
         raise InventoryError("Invalid stock adjustment type.")
@@ -64,95 +85,97 @@ def adjust_stock(variant_id, adjustment_type, amount, reason):
         raise InventoryError("Reason must be 255 characters or fewer.")
 
     try:
-        with SessionLocal() as session:
-            with session.begin():
-                statement = (
-                    select(ProductVariant)
-                    .where(
-                        ProductVariant.id == variant_id,
-                        ProductVariant.is_active.is_(True),
-                    )
-                    .with_for_update()
+        with business_session(business_id) as session:
+
+            statement = (
+                select(ProductVariant)
+                .where(
+                    ProductVariant.id == variant_id,
+                    ProductVariant.business_id == business_id,
+                    ProductVariant.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+
+            variant = session.scalars(statement).first()
+
+            if variant is None:
+                raise InventoryError(
+                    "The selected variant was not found "
+                    "or does not belong to this business."
                 )
 
-                variant = session.scalars(statement).first()
+            previous_stock = variant.stock_quantity
 
-                if variant is None:
-                    raise InventoryError(
-                        "The selected product variant was not found "
-                        "or is inactive."
-                    )
+            if adjustment_type == "ADD":
+                new_stock = previous_stock + amount
 
-                previous_stock = variant.stock_quantity
+            elif adjustment_type == "REMOVE":
+                new_stock = previous_stock - amount
 
-                if adjustment_type == "ADD":
-                    new_stock = previous_stock + amount
-                elif adjustment_type == "REMOVE":
-                    new_stock = previous_stock - amount
-                else:
-                    new_stock = amount
+            else:
+                new_stock = amount
 
-                if new_stock < 0:
-                    raise InventoryError(
-                        f"Insufficient stock. Current stock is {previous_stock}."
-                    )
+            if new_stock < 0:
+                raise InventoryError(
+                    f"Insufficient stock. Current stock: {previous_stock}."
+                )
 
-                change_quantity = new_stock - previous_stock
+            change_quantity = new_stock - previous_stock
 
-                variant.quantity = new_stock
-                variant.stock_quantity = new_stock
+            variant.quantity = new_stock
+            variant.stock_quantity = new_stock
 
-                # Save a history record only when stock actually changes.
-                if change_quantity != 0:
-                    from sqlalchemy import text
+            if change_quantity != 0:
 
-                    session.execute(
-                        text(
-                            """
-                            INSERT INTO public.inventory_movements (
-                                variant_id,
-                                movement_type,
-                                previous_stock,
-                                change_quantity,
-                                new_stock,
-                                reason
-                            )
-                            VALUES (
-                                :variant_id,
-                                :movement_type,
-                                :previous_stock,
-                                :change_quantity,
-                                :new_stock,
-                                :reason
-                            )
-                            """
-                        ),
-                        {
-                            "variant_id": variant.id,
-                            "movement_type": adjustment_type,
-                            "previous_stock": previous_stock,
-                            "change_quantity": change_quantity,
-                            "new_stock": new_stock,
-                            "reason": reason,
-                        },
-                    )
+                session.execute(
+                    text("""
+                        INSERT INTO public.inventory_movements (
+                            business_id,
+                            variant_id,
+                            movement_type,
+                            previous_stock,
+                            change_quantity,
+                            new_stock,
+                            reason
+                        )
+                        VALUES (
+                            :business_id,
+                            :variant_id,
+                            :movement_type,
+                            :previous_stock,
+                            :change_quantity,
+                            :new_stock,
+                            :reason
+                        )
+                    """),
+                    {
+                        "business_id": business_id,
+                        "variant_id": variant.id,
+                        "movement_type": adjustment_type,
+                        "previous_stock": previous_stock,
+                        "change_quantity": change_quantity,
+                        "new_stock": new_stock,
+                        "reason": reason,
+                    },
+                )
 
-                result = {
-                    "variant_id": variant.id,
-                    "sku": variant.sku,
-                    "movement_type": adjustment_type,
-                    "previous_stock": previous_stock,
-                    "change_quantity": change_quantity,
-                    "new_stock": new_stock,
-                    "reason": reason,
-                }
+            result = {
+                "variant_id": variant.id,
+                "sku": variant.sku,
+                "movement_type": adjustment_type,
+                "previous_stock": previous_stock,
+                "change_quantity": change_quantity,
+                "new_stock": new_stock,
+                "reason": reason,
+            }
 
-            return result
+        return result
 
     except InventoryError:
         raise
+
     except SQLAlchemyError as error:
         raise InventoryError(
-            f"Could not update inventory or save its history: {error}"
+            "Inventory adjustment failed. No stock changes were committed."
         ) from error
-
