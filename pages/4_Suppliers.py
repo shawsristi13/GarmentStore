@@ -4,6 +4,10 @@ import re
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -24,6 +28,8 @@ st.set_page_config(
     page_icon="🏭",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ============================================================
@@ -536,10 +542,9 @@ with tab_view:
             }
         )
 
-        st.dataframe(
+        render_table_cards(
             display,
-            width="stretch",
-            hide_index=True,
+            key="4_Suppliers_table_1",
         )
 
     else:

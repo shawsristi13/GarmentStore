@@ -1,6 +1,10 @@
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -26,6 +30,8 @@ st.set_page_config(
     page_icon="📊",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ---------------------------------------------------------
@@ -256,11 +262,10 @@ if not daily_sales.empty:
         }
     )
 
-    st.dataframe(
-        display_daily,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            display_daily,
+            key="10_Reports_table_1",
+        )
 
     show_csv_download(
         display_daily,
@@ -331,11 +336,10 @@ with left:
         }
     )
 
-    st.dataframe(
-        purchase_display,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            purchase_display,
+            key="10_Reports_table_2",
+        )
 
     show_csv_download(
         purchase_display,
@@ -357,10 +361,9 @@ with right:
             }
         )
 
-        st.dataframe(
+        render_table_cards(
             expense_display,
-            use_container_width=True,
-            hide_index=True,
+            key="10_Reports_table_3",
         )
 
         st.bar_chart(
@@ -451,7 +454,10 @@ if not inventory_by_unit.empty:
             "quantity": "On-hand Quantity",
         }
     )
-    st.dataframe(unit_display, use_container_width=True, hide_index=True)
+    render_table_cards(
+            unit_display,
+            key="10_Reports_table_4",
+        )
 
 
 col1.metric("Potential Retail Value", money(retail_value))
@@ -500,11 +506,10 @@ if not low_stock.empty:
         }
     )
 
-    st.dataframe(
-        low_stock_display,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            low_stock_display,
+            key="10_Reports_table_5",
+        )
 
     show_csv_download(
         low_stock_display,
@@ -543,11 +548,10 @@ if not top_products.empty:
         }
     )
 
-    st.dataframe(
-        top_display,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            top_display,
+            key="10_Reports_table_6",
+        )
 
     st.bar_chart(
         top_products.set_index("product_name")[["units_sold"]],
@@ -652,11 +656,10 @@ with left:
 
     st.subheader("Return Summary")
 
-    st.dataframe(
-        returns_display,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            returns_display,
+            key="10_Reports_table_7",
+        )
 
     show_csv_download(
         returns_display,
@@ -668,11 +671,10 @@ with right:
 
     st.subheader("Exchange Summary")
 
-    st.dataframe(
-        exchanges_display,
-        use_container_width=True,
-        hide_index=True,
-    )
+    render_table_cards(
+            exchanges_display,
+            key="10_Reports_table_8",
+        )
 
     show_csv_download(
         exchanges_display,

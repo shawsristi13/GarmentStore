@@ -3,6 +3,10 @@ from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
+
+from ui.cards import render_table_cards
+
+from ui.mobile import inject_mobile_styles
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -27,6 +31,8 @@ st.set_page_config(
     page_icon="🧾",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # --------------------------------------------------
@@ -532,10 +538,9 @@ with tab_history:
 
         history_df = pd.DataFrame(history)
 
-        st.dataframe(
+        render_table_cards(
             history_df,
-            width="stretch",
-            hide_index=True,
+            key="6_Sales_table_1",
         )
 
         st.download_button(
@@ -596,11 +601,10 @@ with tab_history:
                     """
                 )
 
-                st.dataframe(
-                    pd.DataFrame(details),
-                    width="stretch",
-                    hide_index=True,
-                )
+                render_table_cards(
+            pd.DataFrame(details),
+            key="6_Sales_table_2",
+        )
 
                 st.markdown(
                     f"""

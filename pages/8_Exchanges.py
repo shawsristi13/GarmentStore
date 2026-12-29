@@ -4,6 +4,10 @@ from decimal import Decimal
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -34,6 +38,8 @@ st.set_page_config(
     page_icon="🔄",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # --------------------------------------------------
@@ -543,11 +549,10 @@ with tab_new:
                         ]
                     )
 
-                    st.dataframe(
-                        original_df,
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                    render_table_cards(
+            original_df,
+            key="8_Exchanges_table_1",
+        )
 
                     eligible_items = [
                         item
@@ -825,11 +830,10 @@ with tab_history:
 
             history_df = pd.DataFrame(history)
 
-            st.dataframe(
-                history_df,
-                use_container_width=True,
-                hide_index=True,
-            )
+            render_table_cards(
+            history_df,
+            key="8_Exchanges_table_2",
+        )
 
             st.download_button(
                 "Download Exchange History (CSV)",

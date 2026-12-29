@@ -1,6 +1,10 @@
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -20,6 +24,8 @@ st.set_page_config(
     page_icon="💰",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ---------------------------------------------------------
@@ -358,10 +364,9 @@ with history_tab:
 
         df = pd.DataFrame(display_rows)
 
-        st.dataframe(
+        render_table_cards(
             df,
-            use_container_width=True,
-            hide_index=True,
+            key="9_Expenses_table_1",
         )
 
         st.download_button(

@@ -3,6 +3,10 @@ import logging
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from services.page_guard import require_page_context
 from services.catalog import format_variant_attributes, format_custom_attributes_for_input
 
@@ -36,6 +40,8 @@ st.set_page_config(
     page_icon="🛍️",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ============================================================
@@ -1083,10 +1089,9 @@ try:
         # DISPLAY
         # ----------------------------------------------------
 
-        st.dataframe(
+        render_table_cards(
             dataframe,
-            width="stretch",
-            hide_index=True,
+            key="1_Products_table_1",
         )
 
         st.caption(

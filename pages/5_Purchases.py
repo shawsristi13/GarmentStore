@@ -2,6 +2,10 @@
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -31,6 +35,8 @@ st.set_page_config(
     page_icon="🛍️",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ============================================================
@@ -614,10 +620,9 @@ with tab_history:
 
         history_df = pd.DataFrame(history)
 
-        st.dataframe(
+        render_table_cards(
             history_df,
-            width="stretch",
-            hide_index=True,
+            key="5_Purchases_table_1",
         )
 
         csv_data = history_df.to_csv(
@@ -655,11 +660,10 @@ with tab_history:
 
                 detail_df = pd.DataFrame(details)
 
-                st.dataframe(
-                    detail_df,
-                    width="stretch",
-                    hide_index=True,
-                )
+                render_table_cards(
+            detail_df,
+            key="5_Purchases_table_2",
+        )
 
             else:
 

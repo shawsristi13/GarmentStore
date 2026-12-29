@@ -2,6 +2,10 @@
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+
+from ui.mobile import inject_mobile_styles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -22,6 +26,8 @@ st.set_page_config(
     page_icon="📜",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ============================================================
@@ -317,11 +323,10 @@ if not display_history.empty:
         )
     )
 
-    st.dataframe(
-        display_history,
-        width="stretch",
-        hide_index=True,
-    )
+    render_table_cards(
+            display_history,
+            key="3_Inventory_History_table_1",
+        )
 
 else:
 

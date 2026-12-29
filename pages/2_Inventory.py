@@ -3,6 +3,10 @@ import logging
 import pandas as pd
 import streamlit as st
 
+from ui.cards import render_table_cards
+
+from ui.mobile import inject_mobile_styles
+
 from services.inventory import (
     get_inventory,
     get_inventory_movements,
@@ -27,6 +31,8 @@ st.set_page_config(
     page_icon="📦",
     layout="wide",
 )
+
+inject_mobile_styles()
 
 
 # ============================================================
@@ -285,63 +291,168 @@ elif filter_type == "In Stock":
 
 
 # ============================================================
-# DISPLAY INVENTORY
+# INVENTORY STATUS HELPER
 # ============================================================
 
-display_dataframe = filtered.copy()
+def get_stock_status(row):
 
-# Build this as a list rather than DataFrame.apply(axis=1). When a search
-# returns zero rows, pandas may return an empty DataFrame from apply, which
-# cannot be assigned to a single column. A list handles empty and non-empty
-# results consistently.
-display_dataframe["attributes"] = [
-    format_variant_attributes(
-        row["attributes"], row["size"], row["color"]
+    stock = int(row["stock_quantity"])
+
+    threshold = int(row["low_stock_threshold"])
+
+    if stock == 0:
+        return "🔴 Out of Stock"
+
+    if stock <= threshold:
+        return "🟠 Low Stock"
+
+    return "🟢 In Stock"
+
+
+# ============================================================
+# COMPACT INVENTORY DISPLAY
+# ============================================================
+
+st.markdown("### Product List")
+
+st.caption(
+    "Select View Details to inspect complete product information."
+)
+
+
+if filtered.empty:
+
+    st.info(
+        "No inventory items match your search or selected filter."
     )
-    for _, row in display_dataframe.iterrows()
-]
 
-display_dataframe = display_dataframe[
-    [
-        "product",
-        "category",
-        "sku",
-        "size",
-        "color",
-        "attributes",
-        "unit_of_measure",
-        "stock_quantity",
-        "low_stock_threshold",
-        "purchase_price",
-        "selling_price",
-        "stock_consistent",
-    ]
-].copy()
+else:
 
+    for _, row in filtered.iterrows():
 
-display_dataframe = display_dataframe.rename(
-    columns={
-        "product": "Product",
-        "category": "Category",
-        "sku": "SKU",
-        "size": "Size / Option",
-        "color": "Colour / Model",
-        "attributes": "Other Attributes",
-        "unit_of_measure": "Unit",
-        "stock_quantity": "Stock",
-        "low_stock_threshold": "Low Stock Limit",
-        "purchase_price": f"Purchase Price ({currency_symbol})",
-        "selling_price": f"Selling Price ({currency_symbol})",
-        "stock_consistent": "Stock Consistent",
-    }
-)
+        variant_id = int(row["variant_id"])
 
+        product_name = str(row["product"])
 
-st.dataframe(
-    display_dataframe,
-    width="stretch",
-    hide_index=True,
-)
+        sku = str(row["sku"])
+
+        stock = int(row["stock_quantity"])
+
+        status = get_stock_status(row)
+
+        with st.container(border=True):
+
+            st.markdown(
+                f"**{product_name}**"
+            )
+
+            st.caption(
+                f"SKU: {sku}"
+            )
+
+            detail_col1, detail_col2 = st.columns(2)
+
+            with detail_col1:
+
+                st.markdown(
+                    f"**Stock:** {stock} "
+                    f"{row['unit_of_measure']}"
+                )
+
+            with detail_col2:
+
+                st.markdown(status)
+
+            if st.button(
+                "View Details",
+                key=f"inventory_view_{variant_id}",
+                use_container_width=True,
+            ):
+
+                st.session_state[
+                    "inventory_detail_variant_id"
+                ] = variant_id
+
+            # Show details only for the selected variant.
+
+            if st.session_state.get(
+                "inventory_detail_variant_id"
+            ) == variant_id:
+
+                st.divider()
+
+                st.markdown("#### Product Details")
+
+                st.write(
+                    f"**Product:** {row['product']}"
+                )
+
+                st.write(
+                    f"**Category:** {row['category']}"
+                )
+
+                st.write(
+                    f"**SKU:** {row['sku']}"
+                )
+
+                st.write(
+                    f"**Size / Option:** {row['size']}"
+                )
+
+                st.write(
+                    f"**Colour / Model:** {row['color']}"
+                )
+
+                attributes = format_variant_attributes(
+                    row["attributes"],
+                    row["size"],
+                    row["color"],
+                )
+
+                st.write(
+                    f"**Other Attributes:** {attributes}"
+                )
+
+                st.write(
+                    f"**Unit:** {row['unit_of_measure']}"
+                )
+
+                st.write(
+                    f"**Current Stock:** {stock}"
+                )
+
+                st.write(
+                    f"**Low Stock Threshold:** "
+                    f"{row['low_stock_threshold']}"
+                )
+
+                st.write(
+                    f"**Purchase Price:** "
+                    f"{currency_symbol}{float(row['purchase_price'] or 0):,.2f}"
+                )
+
+                st.write(
+                    f"**Selling Price:** "
+                    f"{currency_symbol}{float(row['selling_price'] or 0):,.2f}"
+                )
+
+                st.write(
+                    f"**Stock Consistent:** "
+                    f"{'Yes' if row['stock_consistent'] else 'No'}"
+                )
+
+                if st.button(
+                    "Hide Details",
+                    key=f"inventory_hide_{variant_id}",
+                    use_container_width=True,
+                ):
+
+                    st.session_state[
+                        "inventory_detail_variant_id"
+                    ] = None
+
+                    st.rerun()
+
 
 st.caption(
     f"Showing {len(filtered)} variant(s)."
@@ -389,16 +500,6 @@ else:
         "Use this form for physical stock corrections, "
         "damaged items, stock additions or other manual adjustments."
     )
-
-    # Only show active, consistent variants in the form.
-    # The service also independently checks these conditions.
-
-    adjustable_items = filtered[
-        filtered["stock_consistent"] == True
-    ]
-
-    # Use the full inventory rather than the filtered table
-    # so a search does not unintentionally restrict choices.
 
     adjustable_items = dataframe[
         dataframe["stock_consistent"] == True
@@ -449,7 +550,7 @@ else:
             reason = st.text_input(
                 "Reason *",
                 placeholder=(
-                    "Physical stock count, damaged garment, "
+                    "Physical stock count, damaged item, "
                     "opening correction, etc."
                 ),
             )
@@ -595,10 +696,9 @@ try:
 
             movement_dataframe = movement_dataframe[mask]
 
-        st.dataframe(
+        render_table_cards(
             movement_dataframe.drop(columns=["Variant ID"]),
-            width="stretch",
-            hide_index=True,
+            key="2_Inventory_table_1",
         )
 
         st.caption(
