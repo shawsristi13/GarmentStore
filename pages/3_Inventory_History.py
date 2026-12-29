@@ -7,6 +7,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.tenant import business_connection
 from services.page_guard import require_page_context
+from services.session_context import (
+    require_business_membership,
+    SessionContextError,
+)
 
 
 # ============================================================
@@ -66,6 +70,16 @@ def load_movement_history(business_id):
     explicit business_id filtering.
     """
 
+    try:
+        membership = require_business_membership(business_id)
+    except SessionContextError as exc:
+        raise PermissionError(
+            "You do not have access to this business."
+        ) from exc
+
+    if str(membership.business.id) != str(business_id):
+        raise PermissionError("Business access validation failed.")
+
     query = text(
         """
         SELECT
@@ -76,6 +90,8 @@ def load_movement_history(business_id):
             pv.sku AS "SKU",
             pv.size AS "Size",
             pv.color AS "Colour",
+            pv.attributes AS "Other Attributes",
+            pv.unit_of_measure AS "Unit",
             im.movement_type AS "Movement Type",
             im.previous_stock AS "Previous Stock",
             im.change_quantity AS "Change",

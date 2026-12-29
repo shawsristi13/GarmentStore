@@ -49,3 +49,27 @@ desktop.ini
 /test_tenant_context.py
 /verify_test_database.py
 /test_connection.py
+# VYNTORA local-only files
+VYNTORA_Backups/
+*.dump
+*.backup
+*.zip
+database_audit.txt
+inventory_stock_references.txt
+VYNTORA_Industry_Neutral_Catalog_v1/
+
+# Root-level diagnostic scripts
+/audit_*.py
+/check_*.py
+/inspect_*.py
+/migrate_*.py
+/verify_*.py
+/test_*.py
+/add_demo_data.py
+/repair_legacy_inventory_movements.py
+/resume_transaction_test.py
+
+
+# Local patch copies and administrative scripts
+/VYNTORA_Security_Hotfix_1/
+/grant_identity_permissions.py

@@ -22,6 +22,7 @@ from database.models import (
 
 from services.exchanges import process_exchange
 from services.page_guard import require_page_context
+from services.catalog import format_variant_attributes
 
 
 # --------------------------------------------------
@@ -57,8 +58,7 @@ CAN_MANAGE_EXCHANGES = role in ("owner", "manager")
 st.title("🔄 Exchanges")
 
 st.caption(
-    "Exchange garments, calculate price differences, "
-    "and record payment details."
+    "Exchange products, compare prices, and record payment adjustments."
 )
 
 if not CAN_MANAGE_EXCHANGES:
@@ -225,8 +225,10 @@ def load_original_items(sale_id):
                     "variant_id": item.variant_id,
                     "product": product.name,
                     "sku": variant.sku,
-                    "size": variant.size or "-",
-                    "color": variant.color or "-",
+                    "size": variant.size,
+                    "color": variant.color,
+                    "attributes": dict(variant.attributes or {}),
+                    "unit_of_measure": variant.unit_of_measure,
                     "sold": item.quantity,
                     "returned": returned,
                     "exchanged": exchanged,
@@ -292,8 +294,7 @@ def load_replacement_variants():
                     "id": variant.id,
                     "label": (
                         f"{product.name} | "
-                        f"Size: {variant.size or '-'} | "
-                        f"Color: {variant.color or '-'} | "
+                        f"{format_variant_attributes(variant.attributes, variant.size, variant.color, variant.unit_of_measure)} | "
                         f"SKU: {variant.sku}"
                     ),
                     "stock": int(stock or 0),
@@ -380,8 +381,7 @@ def load_exchange_history():
             replacement_names = ", ".join(
                 (
                     f"{product.name} "
-                    f"(Size: {variant.size or '-'}, "
-                    f"Color: {variant.color or '-'}) "
+                    f"({format_variant_attributes(variant.attributes, variant.size, variant.color, variant.unit_of_measure)}) "
                     f"× {item.quantity}"
                 )
                 for item, variant, product in items
@@ -419,6 +419,20 @@ def load_exchange_history():
         return history
 
 
+def format_original_item_option(item: dict) -> str:
+    """Build an industry-neutral label for an eligible sale item."""
+    attributes = format_variant_attributes(
+        item.get("attributes"),
+        item.get("size"),
+        item.get("color"),
+        item.get("unit_of_measure"),
+    )
+    return (
+        f"{item['product']} | {attributes} | "
+        f"SKU: {item['sku']} | Eligible: {item['remaining']}"
+    )
+
+
 # --------------------------------------------------
 # TABS
 # --------------------------------------------------
@@ -437,7 +451,7 @@ tab_new, tab_history = st.tabs(
 
 with tab_new:
 
-    st.subheader("Process Garment Exchange")
+    st.subheader("Process Product Exchange")
 
     if not CAN_MANAGE_EXCHANGES:
 
@@ -500,7 +514,7 @@ with tab_new:
                 if not original_items:
 
                     st.warning(
-                        "No products were found in this sale."
+                        "No items were found in this sale."
                     )
 
                 else:
@@ -511,8 +525,12 @@ with tab_new:
                                 "Sale Item ID": item["sale_item_id"],
                                 "Product": item["product"],
                                 "SKU": item["sku"],
-                                "Size": item["size"],
-                                "Color": item["color"],
+                                "Variant Attributes": format_variant_attributes(
+                                    item.get("attributes"),
+                                    item.get("size"),
+                                    item.get("color"),
+                                    item.get("unit_of_measure"),
+                                ),
                                 "Sold": item["sold"],
                                 "Returned": item["returned"],
                                 "Previously Exchanged": item["exchanged"],
@@ -561,13 +579,10 @@ with tab_new:
                         with st.form("exchange_form"):
 
                             original_item_id = st.selectbox(
-                                "Garment being returned",
+                                "Item being returned",
                                 options=list(original_by_id),
-                                format_func=lambda item_id: (
-                                    f"{original_by_id[item_id]['product']} | "
-                                    f"Size: {original_by_id[item_id]['size']} | "
-                                    f"Color: {original_by_id[item_id]['color']} | "
-                                    f"Eligible: {original_by_id[item_id]['remaining']}"
+                                format_func=lambda item_id: format_original_item_option(
+                                    original_by_id[item_id]
                                 ),
                             )
 
@@ -576,7 +591,7 @@ with tab_new:
                             ]
 
                             replacement_variant_id = st.selectbox(
-                                "Replacement garment",
+                                "Replacement item",
                                 options=list(variant_by_id),
                                 format_func=lambda variant_id: (
                                     f"{variant_by_id[variant_id]['label']} | "
@@ -642,12 +657,12 @@ with tab_new:
                             col1, col2 = st.columns(2)
 
                             col1.metric(
-                                "Value of Returned Garments",
+                                "Value of Returned Items",
                                 f"₹{original_value:,.2f}",
                             )
 
                             col2.metric(
-                                "Value of Replacement Garments",
+                                "Value of Replacement Items",
                                 f"₹{replacement_value:,.2f}",
                             )
 
@@ -680,10 +695,10 @@ with tab_new:
                             reason = st.selectbox(
                                 "Reason for Exchange",
                                 options=[
-                                    "Size issue",
-                                    "Color issue",
-                                    "Defective product",
-                                    "Wrong item",
+                                    "Defective item",
+                                    "Incorrect item supplied",
+                                    "Damaged in transit",
+                                    "Item not as described",
                                     "Customer preference",
                                     "Other",
                                 ],

@@ -17,7 +17,10 @@ from sqlalchemy import (
     Uuid,
     and_,
     func,
+    text,
 )
+
+from sqlalchemy.dialects.postgresql import JSONB
 
 from sqlalchemy.orm import (
     Mapped,
@@ -137,6 +140,13 @@ class ProductVariant(TenantScoped, Base):
             name="uq_variant_business_product_color_size",
         ),
 
+        UniqueConstraint(
+            "business_id",
+            "product_id",
+            "attributes",
+            name="uq_variant_business_product_attributes",
+        ),
+
         ForeignKeyConstraint(
             ["business_id", "product_id"],
             ["products.business_id", "products.id"],
@@ -188,21 +198,43 @@ class ProductVariant(TenantScoped, Base):
         nullable=False,
     )
 
-    size: Mapped[str] = mapped_column(
+    # Legacy garment fields remain available for existing records.
+    # Non-garment variants can leave both values NULL and use attributes.
+    size: Mapped[str | None] = mapped_column(
         String(30),
-        nullable=False,
-        default="One Size",
+        nullable=True,
+        default=None,
     )
 
-    color: Mapped[str] = mapped_column(
+    color: Mapped[str | None] = mapped_column(
         String(50),
+        nullable=True,
+        default=None,
+    )
+
+    attributes: Mapped[dict] = mapped_column(
+        JSONB,
         nullable=False,
-        default="Default",
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+
+    unit_of_measure: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="piece",
+        server_default="piece",
     )
 
     purchase_price: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         nullable=False,
+    )
+
+    # Moving weighted-average inventory cost.
+    average_cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    average_cost_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="unknown", server_default="unknown"
     )
 
     selling_price: Mapped[Decimal] = mapped_column(
@@ -506,6 +538,11 @@ class PurchaseItem(TenantScoped, Base):
         nullable=False,
     )
 
+    average_cost_before: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    average_cost_after: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    costing_status_before: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")
+    costing_status_after: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")
+
     purchase: Mapped["Purchase"] = relationship(
         "Purchase",
         back_populates="items",
@@ -647,6 +684,16 @@ class SaleItem(TenantScoped, Base):
             ondelete="RESTRICT",
             name="fk_sale_item_business_variant",
         ),
+
+        CheckConstraint(
+            "discount_amount >= 0",
+            name="ck_sale_items_discount_nonnegative",
+        ),
+
+        CheckConstraint(
+            "discount_amount <= subtotal",
+            name="ck_sale_items_discount_lte_subtotal",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -681,6 +728,17 @@ class SaleItem(TenantScoped, Base):
         Numeric(12, 2),
         nullable=False,
     )
+
+    discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default="0.00",
+    )
+
+    unit_cost_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    cogs_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    costing_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")
 
     sale: Mapped["Sale"] = relationship(
         "Sale",
@@ -828,6 +886,10 @@ class SalesReturnItem(TenantScoped, Base):
         nullable=False,
     )
 
+    unit_cost_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    cogs_reversal_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    costing_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")
+
     restock: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
@@ -961,6 +1023,16 @@ class ExchangeItem(TenantScoped, Base):
             ondelete="RESTRICT",
             name="fk_exchange_item_business_variant",
         ),
+
+        CheckConstraint(
+            "original_discount_amount >= 0",
+            name="ck_exchange_items_original_discount_nonnegative",
+        ),
+
+        CheckConstraint(
+            "original_discount_amount <= original_unit_price * quantity",
+            name="ck_exchange_items_original_discount_lte_value",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -1001,3 +1073,16 @@ class ExchangeItem(TenantScoped, Base):
     exchange: Mapped["Exchange"] = relationship(
         back_populates="items",
     )
+    original_discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default="0.00",
+    )
+
+    original_unit_cost_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    replacement_unit_cost_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    original_cogs_reversal_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    replacement_cogs_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    original_costing_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")
+    replacement_costing_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown", server_default="unknown")

@@ -13,17 +13,9 @@ from database.identity_models import (
 )
 
 
-# --------------------------------------------------
-# SESSION KEYS
-# --------------------------------------------------
-
 USER_ID_KEY = "vyntora_user_id"
 BUSINESS_ID_KEY = "vyntora_business_id"
 
-
-# --------------------------------------------------
-# CONTEXT OBJECTS
-# --------------------------------------------------
 
 @dataclass(frozen=True)
 class UserContext:
@@ -48,10 +40,6 @@ class MembershipContext:
     role: str
 
 
-# --------------------------------------------------
-# AUTHENTICATION ERRORS
-# --------------------------------------------------
-
 class SessionContextError(Exception):
     """Raised when authentication or business context is invalid."""
 
@@ -68,67 +56,46 @@ class RolePermissionDenied(SessionContextError):
     """Raised when the user's role lacks permission."""
 
 
-# --------------------------------------------------
-# SESSION HELPERS
-# --------------------------------------------------
-
 def _get_session_uuid(key: str):
     """Safely retrieve a UUID from Streamlit session state."""
-
     value = st.session_state.get(key)
-
     if value is None:
         return None
-
     try:
         return UUID(str(value))
     except (ValueError, TypeError, AttributeError):
         return None
 
 
-def set_authenticated_session(user_id: UUID, business_id: UUID):
-    """
-    Store authenticated identifiers in the server-side
-    Streamlit session.
-
-    Call only after successful authentication and
-    membership verification.
-    """
-
+def set_authenticated_user(user_id: UUID) -> None:
+    """Establish a verified user's login session without selecting a workspace."""
     if not isinstance(user_id, UUID):
         raise ValueError("Invalid user ID.")
+    st.session_state[USER_ID_KEY] = str(user_id)
+    st.session_state.pop(BUSINESS_ID_KEY, None)
 
+
+def set_authenticated_session(user_id: UUID, business_id: UUID) -> None:
+    """Store the authenticated user and selected business identifiers."""
+    if not isinstance(user_id, UUID):
+        raise ValueError("Invalid user ID.")
     if not isinstance(business_id, UUID):
         raise ValueError("Invalid business ID.")
-
     st.session_state[USER_ID_KEY] = str(user_id)
     st.session_state[BUSINESS_ID_KEY] = str(business_id)
 
 
-def clear_authenticated_session():
+def clear_authenticated_session() -> None:
     """Remove VYNTORA authentication information."""
-
     st.session_state.pop(USER_ID_KEY, None)
     st.session_state.pop(BUSINESS_ID_KEY, None)
 
 
-# --------------------------------------------------
-# AUTHENTICATED USER
-# --------------------------------------------------
-
 def get_current_user() -> UserContext:
-    """
-    Retrieve and validate the currently authenticated user.
-
-    Database verification is performed on every call.
-    """
-
+    """Retrieve and validate the currently authenticated user."""
     user_id = _get_session_uuid(USER_ID_KEY)
-
     if user_id is None:
-        raise AuthenticationRequired(
-            "Please log in to continue."
-        )
+        raise AuthenticationRequired("Please log in to continue.")
 
     with SessionLocal() as session:
         user = session.scalar(
@@ -138,38 +105,19 @@ def get_current_user() -> UserContext:
                 User.email_verified_at.is_not(None),
             )
         )
-
         if user is None:
             clear_authenticated_session()
-
             raise AuthenticationRequired(
                 "Your session is invalid. Please log in again."
             )
+        return UserContext(id=user.id, email=user.email)
 
-        return UserContext(
-            id=user.id,
-            email=user.email,
-        )
-
-
-# --------------------------------------------------
-# BUSINESS MEMBERSHIP
-# --------------------------------------------------
 
 def require_business_membership(
     business_id: UUID | None = None,
 ) -> MembershipContext:
-    """
-    Verify that the authenticated user has an active
-    membership in the selected business.
-
-    The business ID stored in Streamlit session state
-    is only a selector. Access is always verified
-    against the database.
-    """
-
+    """Verify active membership before allowing access to a business."""
     user = get_current_user()
-
     selected_business_id = (
         business_id
         if business_id is not None
@@ -177,17 +125,12 @@ def require_business_membership(
     )
 
     if selected_business_id is None:
-        raise BusinessAccessDenied(
-            "No business has been selected."
-        )
+        raise BusinessAccessDenied("No business has been selected.")
 
     with SessionLocal() as session:
         statement = (
             select(BusinessMembership, Business)
-            .join(
-                Business,
-                Business.id == BusinessMembership.business_id,
-            )
+            .join(Business, Business.id == BusinessMembership.business_id)
             .where(
                 BusinessMembership.user_id == user.id,
                 BusinessMembership.business_id == selected_business_id,
@@ -195,16 +138,13 @@ def require_business_membership(
                 Business.status.in_(["active", "trial"]),
             )
         )
-
         result = session.execute(statement).first()
-
         if result is None:
             raise BusinessAccessDenied(
                 "You do not have access to this business."
             )
 
         membership, business = result
-
         return MembershipContext(
             user=user,
             business=BusinessContext(
@@ -219,55 +159,28 @@ def require_business_membership(
         )
 
 
-# --------------------------------------------------
-# CURRENT BUSINESS
-# --------------------------------------------------
-
 def get_current_business() -> BusinessContext:
     """Return the currently selected, verified business."""
+    return require_business_membership().business
 
-    membership = require_business_membership()
-
-    return membership.business
-
-
-# --------------------------------------------------
-# ROLE PERMISSIONS
-# --------------------------------------------------
 
 def require_role(*allowed_roles: str) -> MembershipContext:
-    """
-    Require an active business membership with one
-    of the specified roles.
-
-    Example:
-        require_role("owner", "manager")
-    """
-
+    """Require an active membership with one of the specified roles."""
     valid_roles = {"owner", "manager", "staff"}
-
     if not allowed_roles:
         raise ValueError("At least one role is required.")
-
     if not set(allowed_roles).issubset(valid_roles):
         raise ValueError("Invalid role specified.")
 
     membership = require_business_membership()
-
     if membership.role not in allowed_roles:
         raise RolePermissionDenied(
             "You do not have permission to perform this action."
         )
-
     return membership
 
 
-# --------------------------------------------------
-# LOGOUT
-# --------------------------------------------------
-
-def logout():
+def logout() -> None:
     """Clear the authenticated session and rerun the app."""
-
     clear_authenticated_session()
     st.rerun()

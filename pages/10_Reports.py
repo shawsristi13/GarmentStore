@@ -13,7 +13,9 @@ from services.reports import (
     get_expense_summary,
     get_return_summary,
     get_exchange_summary,
+    get_financial_performance_summary,
     get_inventory_summary,
+    get_inventory_quantity_by_unit,
     get_low_stock_report,
     get_top_selling_products,
 )
@@ -166,7 +168,17 @@ try:
         end_date,
     )
 
+    financial_performance = get_financial_performance_summary(
+        BUSINESS_ID,
+        start_date,
+        end_date,
+    )
+
     inventory = get_inventory_summary(
+        BUSINESS_ID
+    )
+
+    inventory_by_unit = get_inventory_quantity_by_unit(
         BUSINESS_ID
     )
 
@@ -376,8 +388,8 @@ st.divider()
 
 st.header("📦 Inventory Report")
 
-stock_units = int(
-    first_value(inventory, "total_stock_units")
+unit_type_count = int(
+    first_value(inventory, "unit_type_count")
 )
 
 variant_count = int(
@@ -387,6 +399,14 @@ variant_count = int(
 stock_cost = first_value(
     inventory,
     "stock_cost_value",
+)
+tracked_stock_cost = first_value(
+    inventory,
+    "tracked_stock_cost_value",
+)
+estimated_stock_cost = first_value(
+    inventory,
+    "estimated_stock_cost_value",
 )
 
 retail_value = first_value(
@@ -401,16 +421,38 @@ out_of_stock = int(
 low_stock_count = int(
     first_value(inventory, "low_stock_variants")
 )
+unknown_cost_variants = int(
+    first_value(inventory, "unknown_cost_variants")
+)
+estimated_cost_variants = int(
+    first_value(inventory, "estimated_cost_variants")
+)
 
 
-col1, col2, col3 = st.columns(3)
+col1, col2, col3, col4 = st.columns(4)
 
 col1.metric("Active Variants", f"{variant_count:,}")
-col2.metric("Units in Stock", f"{stock_units:,}")
-col3.metric("Stock Cost Value", money(stock_cost))
-
+col2.metric("Unit Types", f"{unit_type_count:,}")
+col3.metric("Tracked Inventory Cost", money(tracked_stock_cost))
+col4.metric("Estimated Inventory Cost", money(estimated_stock_cost))
 
 col1, col2, col3 = st.columns(3)
+col1.metric(
+    "Total Valued Inventory Cost",
+    money(stock_cost),
+    help="Combines tracked and estimated inventory costs. It excludes inventory with unknown cost.",
+)
+
+if not inventory_by_unit.empty:
+    st.subheader("On-hand Quantity by Unit")
+    unit_display = inventory_by_unit.rename(
+        columns={
+            "unit_of_measure": "Unit of Measure",
+            "quantity": "On-hand Quantity",
+        }
+    )
+    st.dataframe(unit_display, use_container_width=True, hide_index=True)
+
 
 col1.metric("Potential Retail Value", money(retail_value))
 col2.metric("Low-Stock Variants", f"{low_stock_count:,}")
@@ -418,11 +460,23 @@ col3.metric("Out-of-Stock Variants", f"{out_of_stock:,}")
 
 
 st.caption(
-    "Stock cost value estimates inventory at current variant "
-    "purchase prices. Potential retail value assumes every available "
-    "unit sells at its current selling price. Neither figure "
-    "represents realized profit."
+    "Tracked inventory cost includes only costs marked tracked. Estimated "
+    "inventory cost uses estimated opening costs. Total valued inventory "
+    "cost combines both categories and excludes inventory with unknown cost. "
+    "Potential retail value assumes every available unit sells at its current "
+    "selling price. None of these figures represents realized profit."
 )
+if estimated_cost_variants:
+    st.info(
+        f"{estimated_cost_variants} in-stock variant(s) use estimated "
+        "opening costs. The estimated inventory cost is not fully "
+        "invoice-backed and should not be treated as a confirmed historical cost."
+    )
+if unknown_cost_variants:
+    st.warning(
+        f"{unknown_cost_variants} in-stock variant(s) have unknown cost "
+        "and are excluded from tracked and estimated inventory valuation."
+    )
 
 
 st.subheader("Low-Stock Items")
@@ -436,7 +490,9 @@ if not low_stock.empty:
             "brand": "Brand",
             "sku": "SKU",
             "size": "Size",
-            "color": "Colour",
+            "color": "Colour / Model",
+            "attributes": "Other Attributes",
+            "unit_of_measure": "Unit",
             "stock_quantity": "Current Stock",
             "low_stock_threshold": "Low-Stock Threshold",
             "purchase_price": "Purchase Price (₹)",
@@ -479,7 +535,9 @@ if not top_products.empty:
             "category": "Category",
             "sku": "SKU",
             "size": "Size",
-            "color": "Colour",
+            "color": "Colour / Model",
+            "attributes": "Other Attributes",
+            "unit_of_measure": "Unit",
             "units_sold": "Units Sold",
             "recorded_item_sales": "Recorded Item Sales (₹)",
         }
@@ -623,15 +681,79 @@ with right:
 
 
 # ---------------------------------------------------------
+# FINANCIAL PERFORMANCE AND COSTING CONFIDENCE
+# ---------------------------------------------------------
+
+st.divider()
+st.header("Financial Performance")
+
+if financial_performance.empty:
+    st.warning("Financial performance data is unavailable for this period.")
+else:
+    financial_row = financial_performance.iloc[0]
+
+    def financial_value(column, default=0):
+        value = financial_row.get(column, default)
+        return default if value is None or pd.isna(value) else value
+
+    net_revenue = financial_value("net_revenue", 0)
+    operating_expenses = financial_value("operating_expenses", 0)
+    confidence = str(financial_value("costing_confidence", "incomplete"))
+    unknown_cost_components = int(
+        financial_value("unknown_cost_components", 0)
+    )
+    estimated_cost_components = int(
+        financial_value("estimated_cost_components", 0)
+    )
+
+    first, second, third = st.columns(3)
+    first.metric("Net Revenue", money(net_revenue))
+    second.metric("Operating Expenses", money(operating_expenses))
+    third.metric("Costing Confidence", confidence.title())
+
+    if confidence == "incomplete":
+        partial_cogs = financial_value("known_net_cogs", 0)
+        st.metric("Known Net COGS (partial only)", money(partial_cogs))
+        st.warning(
+            f"Gross profit and operating profit are unavailable because "
+            f"{unknown_cost_components} transaction cost component(s) "
+            "have no reliable cost snapshot. These are typically historical "
+            "sales, returns or exchanges recorded before costing was enabled. "
+            "VYNTORA will not invent those costs."
+        )
+    else:
+        second_row, third_row = st.columns(2)
+        second_row.metric("Net Cost of Goods Sold", money(financial_value("net_cogs", 0)))
+        third_row.metric("Gross Profit", money(financial_value("gross_profit", 0)))
+        st.metric("Operating Profit", money(financial_value("operating_profit", 0)))
+
+        if confidence == "estimated":
+            st.info(
+                f"Profit figures include {estimated_cost_components} cost "
+                "component(s) based on estimated opening inventory cost. "
+                "Treat them as estimates, not fully invoice-backed figures."
+            )
+        else:
+            st.success("All cost components in this reporting period have tracked cost snapshots.")
+
+    financial_export = financial_performance.copy()
+    show_csv_download(
+        financial_export,
+        "financial_performance.csv",
+        label="Download Financial Performance CSV",
+    )
+
+
+# ---------------------------------------------------------
 # END
 # ---------------------------------------------------------
 
 st.divider()
 
 st.caption(
-    "Reports are based on the records currently stored in your "
-    "business database. Recorded refunds and exchange differences "
-    "do not confirm that money was actually transferred. A complete "
-    "net-profit report requires additional accounting treatment for "
-    "discounts, returns, exchanges, and product costs."
+    "Reports are operational summaries, not a full general ledger or "
+    "statutory accounting system. Recorded refunds and exchange "
+    "differences do not confirm that money was actually transferred. "
+    "Profit figures are shown only when cost snapshots are complete; "
+    "estimated opening costs are labelled as estimates."
 )

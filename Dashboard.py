@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.tenant import business_connection
 
-from ui.authentication import render_authentication
+from ui.authentication import render_authentication, render_workspace_switcher
 from services.session_context import logout
 
 
@@ -130,6 +130,8 @@ with st.sidebar:
     st.caption(f"Account: {user.email}")
 
     st.caption(f"Role: {role.title()}")
+
+    render_workspace_switcher(membership)
 
     st.divider()
 

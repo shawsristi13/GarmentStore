@@ -1,0 +1,1 @@
+"""VYNTORA automated tests."""

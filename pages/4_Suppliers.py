@@ -9,6 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.tenant import business_connection
 from services.page_guard import require_page_context
+from services.session_context import (
+    require_business_membership,
+    SessionContextError,
+)
 
 
 # ============================================================
@@ -64,11 +68,38 @@ if not CAN_MANAGE_SUPPLIERS:
 st.divider()
 
 
+def _authorize_supplier_business(business_id, *, write=False):
+    """Validate membership and, for writes, supplier-management role."""
+    from uuid import UUID
+
+    try:
+        business_id = UUID(str(business_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("A valid business context is required.") from exc
+
+    try:
+        membership = require_business_membership(business_id)
+    except SessionContextError as exc:
+        raise PermissionError("You do not have access to this business.") from exc
+
+    if membership.business.id != business_id:
+        raise PermissionError("You do not have access to this business.")
+
+    if write and membership.role not in ("owner", "manager"):
+        raise PermissionError(
+            "Only business owners and managers can manage suppliers."
+        )
+
+    return membership
+
+
 # ============================================================
 # LOAD SUPPLIERS
 # ============================================================
 
 def load_suppliers(business_id):
+
+    _authorize_supplier_business(business_id)
 
     query = text(
         """
@@ -161,6 +192,8 @@ def save_supplier(
     supplier_id=None,
 ):
 
+    _authorize_supplier_business(business_id, write=True)
+
     error = validate_supplier(
         name,
         phone,
@@ -251,6 +284,8 @@ def set_supplier_status(
     supplier_id,
     active,
 ):
+
+    _authorize_supplier_business(business_id, write=True)
 
     statement = text(
         """

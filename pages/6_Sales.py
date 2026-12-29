@@ -15,6 +15,7 @@ from database.models import (
 )
 from services.sales import create_sale
 from services.page_guard import require_page_context
+from services.catalog import format_variant_attributes
 
 
 # --------------------------------------------------
@@ -101,8 +102,7 @@ def load_variants(business_id):
                 "id": variant.id,
                 "label": (
                     f"{product.name} | "
-                    f"Size: {variant.size or '-'} | "
-                    f"Color: {variant.color or '-'} | "
+                    f"{format_variant_attributes(variant.attributes, variant.size, variant.color, variant.unit_of_measure)} | "
                     f"SKU: {variant.sku}"
                 ),
                 "stock": int(variant.stock_quantity or 0),
@@ -207,8 +207,9 @@ def load_sale_details(business_id, sale_id):
             {
                 "Product": product.name,
                 "SKU": variant.sku,
-                "Size": variant.size or "-",
-                "Color": variant.color or "-",
+                "Variant Details": format_variant_attributes(
+                    variant.attributes, variant.size, variant.color, variant.unit_of_measure
+                ),
                 "Quantity": item.quantity,
                 "Price (₹)": float(item.selling_price),
                 "Amount (₹)": float(item.subtotal),
