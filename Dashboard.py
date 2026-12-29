@@ -2,37 +2,41 @@
 import pandas as pd
 import streamlit as st
 
+from ui.mobile import inject_mobile_styles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.tenant import business_connection
 
-from ui.authentication import render_authentication, render_workspace_switcher
+from ui.authentication import (
+    render_authentication,
+    render_workspace_switcher,
+)
+
 from services.session_context import logout
 
 
-# --------------------------------------------------
+# ============================================================
 # PAGE CONFIGURATION
-# --------------------------------------------------
+# ============================================================
 
 st.set_page_config(
     page_title="VYNTORA",
     page_icon="◆",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
+inject_mobile_styles()
 
-# --------------------------------------------------
+
+# ============================================================
 # AUTHENTICATION
-# --------------------------------------------------
+# ============================================================
 
 membership = render_authentication()
 
 if membership is None:
-
-    # Hide automatically generated multipage navigation
-    # while the user is unauthenticated.
 
     st.markdown(
         """
@@ -48,9 +52,9 @@ if membership is None:
     st.stop()
 
 
-# --------------------------------------------------
+# ============================================================
 # BUSINESS CONTEXT
-# --------------------------------------------------
+# ============================================================
 
 user = membership.user
 business = membership.business
@@ -71,20 +75,11 @@ currency_symbol = CURRENCY_SYMBOLS.get(
 )
 
 
-# --------------------------------------------------
+# ============================================================
 # DATABASE HELPERS
-# --------------------------------------------------
+# ============================================================
 
 def fetch_data(query, params=None):
-    """
-    Execute a business-scoped database query.
-
-    Every query establishes the authenticated business
-    context using transaction-local PostgreSQL settings.
-
-    The result is converted into a DataFrame before
-    the database connection is closed.
-    """
 
     parameters = {
         "business_id": BUSINESS_ID,
@@ -106,16 +101,18 @@ def fetch_data(query, params=None):
 
 
 def format_currency(value):
+
     return f"{currency_symbol}{float(value or 0):,.2f}"
 
 
 def format_integer(value):
+
     return f"{int(value or 0):,}"
 
 
-# --------------------------------------------------
+# ============================================================
 # SIDEBAR
-# --------------------------------------------------
+# ============================================================
 
 with st.sidebar:
 
@@ -139,12 +136,13 @@ with st.sidebar:
         "Logout",
         use_container_width=True,
     ):
+
         logout()
 
 
-# --------------------------------------------------
+# ============================================================
 # MAIN DASHBOARD
-# --------------------------------------------------
+# ============================================================
 
 st.title(f"Welcome to {business.name}")
 
@@ -157,18 +155,40 @@ if st.button("Refresh Dashboard"):
 
 st.divider()
 
+
+# ============================================================
+# MOBILE-FRIENDLY PAGE NAVIGATION
+# ============================================================
+
 st.header("Business Overview")
 
+st.subheader("Quick Navigation")
 
-# --------------------------------------------------
+with st.container(key="mobile_navigation"):
+
+    st.page_link("pages/1_Products.py", label="Products", icon="📦")
+    st.page_link("pages/2_Inventory.py", label="Inventory", icon="📊")
+    st.page_link("pages/3_Inventory_History.py", label="History", icon="📋")
+    st.page_link("pages/4_Suppliers.py", label="Suppliers", icon="🏭")
+    st.page_link("pages/5_Purchases.py", label="Purchases", icon="🛒")
+    st.page_link("pages/6_Sales.py", label="Sales", icon="💳")
+    st.page_link("pages/7_Returns.py", label="Returns", icon="↩️")
+    st.page_link("pages/8_Exchanges.py", label="Exchanges", icon="🔄")
+    st.page_link("pages/9_Expenses.py", label="Expenses", icon="💰")
+    st.page_link("pages/10_Reports.py", label="Reports", icon="📈")
+
+st.divider()
+
+
+# ============================================================
 # DASHBOARD DATA
-# --------------------------------------------------
+# ============================================================
 
 try:
 
-    # --------------------------------------------------
+    # ========================================================
     # DATABASE DIAGNOSTICS
-    # --------------------------------------------------
+    # ========================================================
 
     with st.expander("Database Diagnostics"):
 
@@ -225,9 +245,9 @@ try:
         )
 
 
-    # --------------------------------------------------
+    # ========================================================
     # DASHBOARD SUMMARY
-    # --------------------------------------------------
+    # ========================================================
 
     summary = fetch_data("""
         SELECT
@@ -272,6 +292,11 @@ try:
 
     metrics = summary.iloc[0]
 
+
+    # ========================================================
+    # DASHBOARD METRICS
+    # ========================================================
+
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
@@ -315,9 +340,9 @@ try:
     st.divider()
 
 
-    # --------------------------------------------------
+    # ========================================================
     # LOW-STOCK ALERTS
-    # --------------------------------------------------
+    # ========================================================
 
     st.subheader("Low-Stock Alerts")
 
@@ -354,11 +379,81 @@ try:
 
     else:
 
-        st.dataframe(
-            low_stock,
-            width="stretch",
-            hide_index=True,
-        )
+        for index, item in low_stock.iterrows():
+
+            item_key = str(index)
+
+            with st.container(border=True):
+
+                st.markdown(
+                    f"**{item['product']}**"
+                )
+
+                st.caption(
+                    f"SKU: {item['sku']}"
+                )
+
+                st.markdown(
+                    f"🔴 **Current Stock:** {item['stock']}"
+                )
+
+                if st.button(
+                    "View Details",
+                    key=f"dashboard_low_stock_{item_key}",
+                    use_container_width=True,
+                ):
+
+                    st.session_state[
+                        "dashboard_selected_low_stock"
+                    ] = item_key
+
+                if st.session_state.get(
+                    "dashboard_selected_low_stock"
+                ) == item_key:
+
+                    st.divider()
+
+                    st.markdown("#### Low-Stock Details")
+
+                    st.write(
+                        f"**Product:** {item['product']}"
+                    )
+
+                    st.write(
+                        f"**Category:** {item['category']}"
+                    )
+
+                    st.write(
+                        f"**SKU:** {item['sku']}"
+                    )
+
+                    st.write(
+                        f"**Size / Option:** {item['size']}"
+                    )
+
+                    st.write(
+                        f"**Colour / Model:** {item['color']}"
+                    )
+
+                    st.write(
+                        f"**Current Stock:** {item['stock']}"
+                    )
+
+                    st.write(
+                        f"**Low Stock Threshold:** {item['threshold']}"
+                    )
+
+                    if st.button(
+                        "Hide Details",
+                        key=f"dashboard_hide_low_stock_{item_key}",
+                        use_container_width=True,
+                    ):
+
+                        st.session_state[
+                            "dashboard_selected_low_stock"
+                        ] = None
+
+                        st.rerun()
 
         st.caption(
             "Showing up to 20 low-stock variants."
@@ -367,9 +462,9 @@ try:
     st.divider()
 
 
-    # --------------------------------------------------
+    # ========================================================
     # RECENT SALES
-    # --------------------------------------------------
+    # ========================================================
 
     st.subheader("Recent Sales")
 
@@ -399,22 +494,81 @@ try:
 
     else:
 
-        recent_sales["total"] = (
-            recent_sales["total"].apply(format_currency)
-        )
+        for _, sale in recent_sales.iterrows():
 
-        st.dataframe(
-            recent_sales,
-            width="stretch",
-            hide_index=True,
-        )
+            invoice = str(sale["invoice"])
+
+            with st.container(border=True):
+
+                st.markdown(
+                    f"**Invoice: {invoice}**"
+                )
+
+                st.caption(
+                    f"Customer: {sale['customer']}"
+                )
+
+                st.markdown(
+                    f"**Total: {format_currency(sale['total'])}**"
+                )
+
+                if st.button(
+                    "View Details",
+                    key=f"dashboard_sale_{invoice}",
+                    use_container_width=True,
+                ):
+
+                    st.session_state[
+                        "dashboard_selected_sale"
+                    ] = invoice
+
+                if st.session_state.get(
+                    "dashboard_selected_sale"
+                ) == invoice:
+
+                    st.divider()
+
+                    st.markdown("#### Sales Details")
+
+                    st.write(
+                        f"**Invoice:** {invoice}"
+                    )
+
+                    st.write(
+                        f"**Customer:** {sale['customer']}"
+                    )
+
+                    st.write(
+                        f"**Date:** {sale['date']}"
+                    )
+
+                    st.write(
+                        f"**Total Amount:** "
+                        f"{format_currency(sale['total'])}"
+                    )
+
+                    st.write(
+                        f"**Payment Method:** {sale['payment']}"
+                    )
+
+                    if st.button(
+                        "Hide Details",
+                        key=f"dashboard_hide_sale_{invoice}",
+                        use_container_width=True,
+                    ):
+
+                        st.session_state[
+                            "dashboard_selected_sale"
+                        ] = None
+
+                        st.rerun()
 
     st.divider()
 
 
-    # --------------------------------------------------
+    # ========================================================
     # RECENT INVENTORY ACTIVITY
-    # --------------------------------------------------
+    # ========================================================
 
     st.subheader("Recent Inventory Activity")
 
@@ -439,7 +593,7 @@ try:
 
         JOIN products p
             ON p.id = pv.product_id
-           AND p.business_id = pv.business_id
+           AND p.business_id = im.business_id
 
         WHERE im.business_id = :business_id
           AND pv.business_id = :business_id
@@ -458,18 +612,109 @@ try:
 
     else:
 
-        st.dataframe(
-            inventory_activity,
-            width="stretch",
-            hide_index=True,
-        )
+        for index, movement in inventory_activity.iterrows():
+
+            movement_key = str(index)
+
+            with st.container(border=True):
+
+                st.markdown(
+                    f"**{movement['product']}**"
+                )
+
+                st.caption(
+                    f"SKU: {movement['sku']}"
+                )
+
+                st.write(
+                    f"**Activity:** {movement['activity']}"
+                )
+
+                st.write(
+                    f"**Current Stock:** {movement['current_stock']}"
+                )
+
+                if st.button(
+                    "View Details",
+                    key=f"dashboard_inventory_{movement_key}",
+                    use_container_width=True,
+                ):
+
+                    st.session_state[
+                        "dashboard_selected_movement"
+                    ] = movement_key
+
+                if st.session_state.get(
+                    "dashboard_selected_movement"
+                ) == movement_key:
+
+                    st.divider()
+
+                    st.markdown(
+                        "#### Inventory Movement Details"
+                    )
+
+                    st.write(
+                        f"**Product:** {movement['product']}"
+                    )
+
+                    st.write(
+                        f"**SKU:** {movement['sku']}"
+                    )
+
+                    st.write(
+                        f"**Size / Option:** {movement['size']}"
+                    )
+
+                    st.write(
+                        f"**Colour / Model:** {movement['color']}"
+                    )
+
+                    st.write(
+                        f"**Movement Type:** {movement['activity']}"
+                    )
+
+                    st.write(
+                        f"**Previous Stock:** "
+                        f"{movement['previous_stock']}"
+                    )
+
+                    st.write(
+                        f"**Stock Change:** "
+                        f"{movement['stock_change']}"
+                    )
+
+                    st.write(
+                        f"**Current Stock:** "
+                        f"{movement['current_stock']}"
+                    )
+
+                    st.write(
+                        f"**Reason:** {movement['reason']}"
+                    )
+
+                    st.write(
+                        f"**Date:** {movement['date']}"
+                    )
+
+                    if st.button(
+                        "Hide Details",
+                        key=f"dashboard_hide_inventory_{movement_key}",
+                        use_container_width=True,
+                    ):
+
+                        st.session_state[
+                            "dashboard_selected_movement"
+                        ] = None
+
+                        st.rerun()
 
     st.divider()
 
 
-    # --------------------------------------------------
-    # QUICK NAVIGATION
-    # --------------------------------------------------
+    # ========================================================
+    # QUICK START
+    # ========================================================
 
     st.subheader("Quick Start")
 
@@ -510,6 +755,10 @@ try:
         """)
 
 
+# ============================================================
+# ERROR HANDLING
+# ============================================================
+
 except SQLAlchemyError as error:
 
     st.error(
@@ -517,6 +766,7 @@ except SQLAlchemyError as error:
     )
 
     with st.expander("Technical error details"):
+
         st.code(str(error))
 
 
@@ -527,4 +777,5 @@ except Exception as error:
     )
 
     with st.expander("Technical error details"):
+
         st.code(str(error))
